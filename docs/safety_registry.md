@@ -41,7 +41,7 @@ Those bugs came from scattered string heuristics. The registry does not make the
 
 ## Current scope
 
-This is Phase 1 only. It does not claim full v1.0 readiness. It is the foundation for later phases:
+The safety registry does not claim full v1.0 readiness on its own. It is the foundation the rest of the pipeline builds on:
 
 1. strict draft AST
 2. evidence ledger binding

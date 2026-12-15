@@ -1,6 +1,6 @@
 # Operation Spec Registry
 
-Pre-v1 Phase 4 changes the public demo from keyword-based semantic profile checks to operation-spec-bound checks.
+The public demo binds semantic checks to reviewed operation specs instead of keywords.
 
 ## Rule
 
@@ -23,7 +23,7 @@ op: payment.charge.real
 effects: []
 ```
 
-The first looks like a grace-period check but proves nothing. The second hides a payment effect. Phase 4 blocks both patterns.
+The first looks like a grace-period check but proves nothing. The second hides a payment effect. Operation-spec binding blocks both patterns.
 
 ## Pipeline
 

@@ -25,7 +25,7 @@ def test_first_run_onboarding_uses_pypi_and_links_integration_guide() -> None:
 def test_current_status_docs_do_not_revert_to_prepublication_state() -> None:
     rc_candidate = (ROOT / "docs" / "v1_rc_candidate.md").read_text(encoding="utf-8")
     pre_v1 = (ROOT / "docs" / "pre_v1_status.md").read_text(encoding="utf-8")
-    maintenance = (ROOT / "docs" / "github_launch_checklist.md").read_text(encoding="utf-8")
+    maintenance = (ROOT / "docs" / "maintainers" / "github_launch_checklist.md").read_text(encoding="utf-8")
 
     assert "public_repository: live" in rc_candidate
     assert "public_release_state: published_rc" in rc_candidate

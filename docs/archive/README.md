@@ -16,7 +16,7 @@ The archive keeps that lineage while giving the maintained docs a smaller front-
 
 ## Phase history
 
-[`phases/`](phases/) contains the Phase 13–26 design/review notes that preceded the current RC surface. Executable phase-named regression code and tests remain in `src/`, `scripts/`, and `tests/` because they are still part of the RC verification suite; only the historical prose was archived here.
+[`phases/`](phases/) contains the Phase 13–26 design/review notes that preceded the current RC surface, plus the one-off Phase 17 review script and its recorded report under [`phases/phase17_review/`](phases/phase17_review/). The verification code those phases produced now lives under subject names: `src/ainir/conformance_suites/` behind `ainir conformance <suite>`, and `tests/test_<subject>.py`.
 
 ## Release history
 
@@ -28,8 +28,8 @@ Current release guidance remains in:
 - [`../v1_rc_candidate.md`](../v1_rc_candidate.md)
 - [`../v1_rc_scope.md`](../v1_rc_scope.md)
 - [`../v1_known_limitations.md`](../v1_known_limitations.md)
-- [`../PYPI_PUBLISHING.md`](../PYPI_PUBLISHING.md)
-- [`../github_launch_checklist.md`](../github_launch_checklist.md)
+- [`../maintainers/PYPI_PUBLISHING.md`](../maintainers/PYPI_PUBLISHING.md)
+- [`../maintainers/github_launch_checklist.md`](../maintainers/github_launch_checklist.md)
 
 ## Archive rule
 

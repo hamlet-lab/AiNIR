@@ -1,8 +1,8 @@
 # Strict Draft AST
 
-AiNIR pre-v1 Phase 2 adds a strict intake boundary between raw provider/model YAML and semantic verification.
+AiNIR has a strict intake boundary between raw provider/model YAML and semantic verification.
 
-The public demo previously loaded YAML into a Python dictionary and let the verifier inspect it directly. That made the verifier responsible for both shape validation and semantic safety. Phase 2 separates those jobs:
+The public demo previously loaded YAML into a Python dictionary and let the verifier inspect it directly. That made the verifier responsible for both shape validation and semantic safety. The strict AST separates those jobs:
 
 ```text
 raw YAML
@@ -46,7 +46,7 @@ This is still a compact public-demo AST, not the full private canonical schema. 
 
 ## What remains later
 
-Phase 2 is about strict intake shape. Later phases should add:
+The strict AST covers intake shape only. Still open:
 
 - evidence ledger binding beyond bundled public fixtures
 - full operation-spec-role validation

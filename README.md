@@ -153,13 +153,14 @@ The repository can look larger than the runtime because AiNIR keeps semantic con
 | `src/ainir/` | Python implementation and packaged public resources | you are integrating or changing the engine |
 | `examples/` | runnable public workflows and integration examples | you want to try or adapt AiNIR |
 | `docs/` | maintained architecture, integration, RC, and release guidance | you want the current design/usage docs |
+| `docs/maintainers/` | PyPI publishing, distribution contracts, CI pins, repository settings | you are cutting a release or maintaining the repository |
 | `docs/archive/` | historical phase notes, superseded RC patch notes, development lineage | you are tracing how a current contract evolved |
 | `schemas/` + `registries/` | explicit public artifact and semantic contracts | you are reviewing or extending the trust vocabulary |
 | `fixtures/` | bounded conformance/evidence inputs | you are reviewing deterministic test cases |
 | `tests/` + `scripts/` | regression, conformance, distribution, and release verification | you are maintaining or auditing the release |
 | `release/` + `review/` | frozen RC identity and review artifacts | you are auditing release provenance |
 
-Some executable regression modules and commands still carry historical `phase*` names. They remain in place because the RC suite still runs them; only historical prose has been moved out of the maintained docs surface.
+Code is named by what it verifies, not by the development phase that introduced it. Each `ainir conformance <suite>` command maps to one module in `src/ainir/conformance_suites/`, and every test file is `tests/test_<subject>.py`. Historical phase prose lives in `docs/archive/`.
 
 ## Public examples
 
@@ -326,7 +327,7 @@ Choose the path that matches what you want to do:
 - **Understand evidence:** [`docs/evidence_provider_interface.md`](docs/evidence_provider_interface.md), [`docs/offline_evidence_providers.md`](docs/offline_evidence_providers.md)
 - **Understand replay and registry evolution:** [`docs/trust_receipt_persistence.md`](docs/trust_receipt_persistence.md), [`docs/trust_receipt_registry_evolution.md`](docs/trust_receipt_registry_evolution.md)
 - **Review the RC scope:** [`docs/v1_rc_candidate.md`](docs/v1_rc_candidate.md), [`docs/v1_rc_scope.md`](docs/v1_rc_scope.md), [`docs/v1_roadmap.md`](docs/v1_roadmap.md)
-- **Maintain public-facing copy:** [`docs/public_launch_kit.md`](docs/public_launch_kit.md)
+- **Maintain the repository and releases:** [`docs/maintainers/README.md`](docs/maintainers/README.md)
 - **Trace historical development:** [`docs/archive/README.md`](docs/archive/README.md)
 - **Contribute:** [`CONTRIBUTING.md`](CONTRIBUTING.md), [`PROTECTED_INVARIANTS.md`](PROTECTED_INVARIANTS.md), [`SECURITY.md`](SECURITY.md)
 

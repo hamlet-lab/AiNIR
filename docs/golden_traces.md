@@ -1,6 +1,6 @@
-# Pre-v1 Phase 8 — Conformance Golden Traces
+# Conformance Golden Traces
 
-Phase 8 adds a deterministic replay harness for the public AiNIR demo pipeline.
+AiNIR ships a deterministic replay harness for the public AiNIR demo pipeline.
 
 The harness does not claim production runtime execution. It checks that fixed trace inputs produce fixed safety decisions through the public pipeline:
 

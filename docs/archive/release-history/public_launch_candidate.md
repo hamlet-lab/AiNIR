@@ -18,8 +18,8 @@ Use these maintained entry points instead of the former pre-publication checklis
 - [`../../../START_HERE.md`](../../../START_HERE.md) — guided install/demo path
 - [`../../integration_quickstart.md`](../../integration_quickstart.md) — bounded five-minute host integration
 - [`../../pre_v1_status.md`](../../pre_v1_status.md) — current RC status and claim boundary
-- [`../../github_launch_checklist.md`](../../github_launch_checklist.md) — current public-RC maintenance checklist
-- [`../../PYPI_PUBLISHING.md`](../../PYPI_PUBLISHING.md) — manual PyPI release process
+- [`../../maintainers/github_launch_checklist.md`](../../maintainers/github_launch_checklist.md) — current public-RC maintenance checklist
+- [`../../maintainers/PYPI_PUBLISHING.md`](../../maintainers/PYPI_PUBLISHING.md) — manual PyPI release process
 
 Current GitHub description:
 
@@ -27,7 +27,7 @@ Current GitHub description:
 Semantic trust layer that checks AI-agent actions and MCP tool calls before execution.
 ```
 
-The exact current topics are recorded in [`../../github_repo_settings.md`](../../github_repo_settings.md) rather than duplicated here as launch suggestions.
+The exact current topics are recorded in [`../../maintainers/github_repo_settings.md`](../../maintainers/github_repo_settings.md) rather than duplicated here as launch suggestions.
 
 ## Historical pre-publication checks
 

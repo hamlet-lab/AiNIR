@@ -520,62 +520,62 @@ def _run_conformance(args: argparse.Namespace, legacy_name: str | None) -> int:
         print(f"AiNIR golden traces: {summary['overall_status']}")
         print(f"traces: {summary['trace_count']} passed={summary['passed']} failed={summary['failed']}")
     elif name == "trust-gate":
-        from .phase18_trust_gate_eval import run_phase18_trust_gate_eval
-        summary = run_phase18_trust_gate_eval(args.out_dir)
+        from .conformance_suites.trust_gate import run_trust_gate_suite
+        summary = run_trust_gate_suite(args.out_dir)
         label = "AiNIR Phase 18 trust gate eval" if legacy_name else "AiNIR trust-gate conformance"
         print(f"{label}: {summary['overall_status']}")
         print(f"cases: {summary['case_count']} passed={summary['passed']} failed={summary['failed']}")
     elif name == "receipt":
-        from .phase19_trust_receipt_eval import run_phase19_trust_receipt_eval
-        summary = run_phase19_trust_receipt_eval(args.out_dir)
+        from .conformance_suites.receipt import run_receipt_suite
+        summary = run_receipt_suite(args.out_dir)
         label = "AiNIR Phase 19 trust receipt eval" if legacy_name else "AiNIR receipt conformance"
         print(f"{label}: {summary['overall_status']}")
         print(f"cases: {summary['case_count']} passed={summary['passed']} failed={summary['failed']}")
     elif name == "receipt-integration":
-        from .phase20_receipt_conformance_eval import run_phase20_receipt_conformance_eval
-        summary = run_phase20_receipt_conformance_eval(args.out_dir)
+        from .conformance_suites.receipt_integration import run_receipt_integration_suite
+        summary = run_receipt_integration_suite(args.out_dir)
         label = "AiNIR Phase 20 receipt conformance eval" if legacy_name else "AiNIR receipt integration conformance"
         print(f"{label}: {summary['overall_status']}")
         print(f"cases: {summary['case_count']} passed={summary['passed']} failed={summary['failed']}")
     elif name == "release-readiness":
-        from .phase21_release_readiness_eval import run_phase21_launch_readiness_eval
-        summary = run_phase21_launch_readiness_eval(args.out_dir)
+        from .conformance_suites.release_readiness import run_release_readiness_suite
+        summary = run_release_readiness_suite(args.out_dir)
         label = "AiNIR Phase 21 launch readiness" if legacy_name else "AiNIR release readiness"
         print(f"{label}: {summary['overall_status']}")
         print(f"decision: {summary['decision']}")
     elif name == "intent-export":
-        from .phase22_verified_intent_eval import run_phase22_verified_intent_eval
-        summary = run_phase22_verified_intent_eval(args.out_dir)
+        from .conformance_suites.intent_export import run_intent_export_suite
+        summary = run_intent_export_suite(args.out_dir)
         label = "AiNIR Phase 22 verified intent export eval" if legacy_name else "AiNIR verified-intent export conformance"
         print(f"{label}: {summary['overall_status']}")
         print(f"cases: {summary['case_count']} passed={summary['passed']} failed={summary['failed']}")
     elif name == "intent-hardening":
-        from .phase23_verified_intent_hardening_eval import run_phase23_verified_intent_hardening_eval
-        summary = run_phase23_verified_intent_hardening_eval(args.out_dir)
+        from .conformance_suites.intent_hardening import run_intent_hardening_suite
+        summary = run_intent_hardening_suite(args.out_dir)
         label = "AiNIR Phase 23 verified intent export hardening eval" if legacy_name else "AiNIR verified-intent hardening conformance"
         print(f"{label}: {summary['overall_status']}")
         print(f"cases: {summary['case_count']} passed={summary['passed']} failed={summary['failed']}")
     elif name == "intent-semantics":
-        from .phase24_verified_intent_semantic_eval import run_phase24_verified_intent_semantic_eval
-        summary = run_phase24_verified_intent_semantic_eval(args.out_dir)
+        from .conformance_suites.intent_semantics import run_intent_semantics_suite
+        summary = run_intent_semantics_suite(args.out_dir)
         label = "AiNIR Phase 24 verified intent semantic eval" if legacy_name else "AiNIR verified-intent semantic conformance"
         print(f"{label}: {summary['overall_status']}")
         print(f"cases: {summary['case_count']} passed={summary['passed']} failed={summary['failed']}")
     elif name == "intent-contract":
-        from .phase25_verified_intent_contract_eval import run_phase25_verified_intent_contract_eval
-        summary = run_phase25_verified_intent_contract_eval(args.out_dir)
+        from .conformance_suites.intent_contract import run_intent_contract_suite
+        summary = run_intent_contract_suite(args.out_dir)
         label = "AiNIR Phase 25 verified intent contract eval" if legacy_name else "AiNIR verified-intent contract conformance"
         print(f"{label}: {summary['overall_status']}")
         print(f"cases: {summary['case_count']} passed={summary['passed']} failed={summary['failed']}")
     elif name == "private-trial":
-        from .phase26_private_trial import run_phase26_private_trial
-        summary = run_phase26_private_trial(args.out_dir)
+        from .conformance_suites.private_trial import run_private_trial_suite
+        summary = run_private_trial_suite(args.out_dir)
         label = "AiNIR Phase 26 private-trial simulation" if legacy_name else "AiNIR private-repository simulation"
         print(f"{label}: {summary['overall_status']}")
         print(f"decision: {summary['decision']}")
     elif name == "release-candidate":
-        from .phase30_v1_rc_candidate import run_phase30_v1_rc_candidate_check
-        summary = run_phase30_v1_rc_candidate_check(args.out_dir, mode=args.mode)
+        from .conformance_suites.release_candidate import run_release_candidate_suite
+        summary = run_release_candidate_suite(args.out_dir, mode=args.mode)
         label = "AiNIR Phase 30 v1.0 RC candidate check" if legacy_name else "AiNIR release-candidate check"
         print(f"{label}: {summary['overall_status']}")
         print(f"decision: {summary['decision']}")

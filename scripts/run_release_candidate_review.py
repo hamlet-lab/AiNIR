@@ -57,8 +57,8 @@ def _boundary_check() -> dict:
         "docs/pre_v1_status.md",
         "docs/public_private_boundary.md",
         "docs/private_archive_boundary.md",
-        "docs/github_launch_checklist.md",
-        "docs/phase13_release_candidate_reassessment.md",
+        "docs/maintainers/github_launch_checklist.md",
+        "docs/archive/phases/phase13_release_candidate_reassessment.md",
         "review/external_style_review_request.md",
     ]
     for item in required:
@@ -78,7 +78,7 @@ def _terminology_check() -> dict:
         "red" + "team-eval",
     ]
     findings: list[str] = []
-    allowed_paths = {"docs/phase13_release_candidate_reassessment.md", "scripts/run_release_candidate_review.py"}
+    allowed_paths = {"docs/archive/phases/phase13_release_candidate_reassessment.md", "scripts/run_release_candidate_review.py"}
     scan_roots = ["README.md", "START_HERE.md", "docs", "src", "tests", "scripts", "registries", "review"]
     for root_name in scan_roots:
         root = ROOT / root_name
@@ -102,12 +102,12 @@ def _terminology_check() -> dict:
 
 
 def _run_phase20_receipt_conformance_direct(out_dir: Path) -> dict:
-    from ainir.phase20_receipt_conformance_eval import run_phase20_receipt_conformance_eval
-    summary = run_phase20_receipt_conformance_eval(out_dir / "phase20_receipt_conformance")
+    from ainir.conformance_suites.receipt_integration import run_receipt_integration_suite
+    summary = run_receipt_integration_suite(out_dir / "phase20_receipt_conformance")
     ok = summary.get("overall_status") == "passed"
     return {
         "name": "phase20_receipt_conformance_eval",
-        "command": ["internal", "run_phase20_receipt_conformance_eval"],
+        "command": ["internal", "run_receipt_integration_suite"],
         "expected": "success",
         "exit_code": 0 if ok else 2,
         "status": "passed" if ok else "failed",
@@ -119,12 +119,12 @@ def _run_phase20_receipt_conformance_direct(out_dir: Path) -> dict:
 
 
 def _run_phase22_verified_intent_direct(out_dir: Path) -> dict:
-    from ainir.phase22_verified_intent_eval import run_phase22_verified_intent_eval
-    summary = run_phase22_verified_intent_eval(out_dir / "phase22_verified_intent")
+    from ainir.conformance_suites.intent_export import run_intent_export_suite
+    summary = run_intent_export_suite(out_dir / "phase22_verified_intent")
     ok = summary.get("overall_status") == "passed"
     return {
         "name": "phase22_verified_intent_export_eval",
-        "command": ["internal", "run_phase22_verified_intent_eval"],
+        "command": ["internal", "run_intent_export_suite"],
         "expected": "success",
         "exit_code": 0 if ok else 2,
         "status": "passed" if ok else "failed",
@@ -134,12 +134,12 @@ def _run_phase22_verified_intent_direct(out_dir: Path) -> dict:
 
 
 def _run_phase23_verified_intent_hardening_direct(out_dir: Path) -> dict:
-    from ainir.phase23_verified_intent_hardening_eval import run_phase23_verified_intent_hardening_eval
-    summary = run_phase23_verified_intent_hardening_eval(out_dir / "phase23_verified_intent_hardening")
+    from ainir.conformance_suites.intent_hardening import run_intent_hardening_suite
+    summary = run_intent_hardening_suite(out_dir / "phase23_verified_intent_hardening")
     ok = summary.get("overall_status") == "passed"
     return {
         "name": "phase23_verified_intent_export_hardening_eval",
-        "command": ["internal", "run_phase23_verified_intent_hardening_eval"],
+        "command": ["internal", "run_intent_hardening_suite"],
         "expected": "success",
         "exit_code": 0 if ok else 2,
         "status": "passed" if ok else "failed",
@@ -150,12 +150,12 @@ def _run_phase23_verified_intent_hardening_direct(out_dir: Path) -> dict:
 
 
 def _run_phase24_verified_intent_semantic_direct(out_dir: Path) -> dict:
-    from ainir.phase24_verified_intent_semantic_eval import run_phase24_verified_intent_semantic_eval
-    summary = run_phase24_verified_intent_semantic_eval(out_dir / "phase24_verified_intent_semantic")
+    from ainir.conformance_suites.intent_semantics import run_intent_semantics_suite
+    summary = run_intent_semantics_suite(out_dir / "phase24_verified_intent_semantic")
     ok = summary.get("overall_status") == "passed"
     return {
         "name": "phase24_verified_intent_semantic_eval",
-        "command": ["internal", "run_phase24_verified_intent_semantic_eval"],
+        "command": ["internal", "run_intent_semantics_suite"],
         "expected": "success",
         "exit_code": 0 if ok else 2,
         "status": "passed" if ok else "failed",
@@ -166,12 +166,12 @@ def _run_phase24_verified_intent_semantic_direct(out_dir: Path) -> dict:
 
 
 def _run_phase25_verified_intent_contract_direct(out_dir: Path) -> dict:
-    from ainir.phase25_verified_intent_contract_eval import run_phase25_verified_intent_contract_eval
-    summary = run_phase25_verified_intent_contract_eval(out_dir / "phase25_verified_intent_contract")
+    from ainir.conformance_suites.intent_contract import run_intent_contract_suite
+    summary = run_intent_contract_suite(out_dir / "phase25_verified_intent_contract")
     ok = summary.get("overall_status") == "passed"
     return {
         "name": "phase25_verified_intent_contract_eval",
-        "command": ["internal", "run_phase25_verified_intent_contract_eval"],
+        "command": ["internal", "run_intent_contract_suite"],
         "expected": "success",
         "exit_code": 0 if ok else 2,
         "status": "passed" if ok else "failed",
@@ -180,12 +180,12 @@ def _run_phase25_verified_intent_contract_direct(out_dir: Path) -> dict:
     }
 
 def _run_phase21_launch_readiness_direct(out_dir: Path) -> dict:
-    from ainir.phase21_release_readiness_eval import run_phase21_launch_readiness_eval
-    summary = run_phase21_launch_readiness_eval(out_dir / "phase21_launch_readiness")
+    from ainir.conformance_suites.release_readiness import run_release_readiness_suite
+    summary = run_release_readiness_suite(out_dir / "phase21_launch_readiness")
     ok = summary.get("overall_status") == "passed"
     return {
         "name": "phase21_launch_readiness_eval",
-        "command": ["internal", "run_phase21_launch_readiness_eval"],
+        "command": ["internal", "run_release_readiness_suite"],
         "expected": "success",
         "exit_code": 0 if ok else 2,
         "status": "passed" if ok else "failed",
@@ -194,12 +194,12 @@ def _run_phase21_launch_readiness_direct(out_dir: Path) -> dict:
     }
 
 def _run_trust_receipt_direct(out_dir: Path) -> dict:
-    from ainir.phase19_trust_receipt_eval import run_phase19_trust_receipt_eval
-    summary = run_phase19_trust_receipt_eval(out_dir / "trust_receipts")
+    from ainir.conformance_suites.receipt import run_receipt_suite
+    summary = run_receipt_suite(out_dir / "trust_receipts")
     ok = summary.get("overall_status") == "passed"
     return {
         "name": "trust_receipt_replay_eval",
-        "command": ["internal", "run_phase19_trust_receipt_eval"],
+        "command": ["internal", "run_receipt_suite"],
         "expected": "success",
         "exit_code": 0 if ok else 2,
         "status": "passed" if ok else "failed",

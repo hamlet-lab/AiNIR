@@ -1,6 +1,6 @@
 # Evidence Ledger Binding
 
-Pre-v1 Phase 3 makes evidence binding explicit.
+AiNIR makes evidence binding explicit.
 
 AiNIR public demo no longer accepts `checked: true`, `reliability`, `source`,
 `producer`, or similar fields when they are supplied inside an untrusted draft.

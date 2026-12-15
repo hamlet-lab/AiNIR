@@ -1,7 +1,7 @@
 # Negative Conformance Corpus and Deterministic Robustness Harness
 
 AiNIR's public demo treats provider/model output as untrusted draft evidence.
-Phase 7 turns previously discovered regression misses into a fixed negative conformance corpus plus a small deterministic robustness harness.
+AiNIR turns previously discovered regression misses into a fixed negative conformance corpus plus a small deterministic robustness harness.
 
 Run:
 

@@ -7,6 +7,8 @@ from ainir.lowering import lower_to_typescript
 from ainir.verifier import verify_draft
 from ainir.cli import main
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 def test_empty_draft_is_invalid_and_not_lowered(tmp_path):
     path = tmp_path / "empty.yaml"
@@ -31,7 +33,7 @@ def test_missing_examples_dir_fails_demo(tmp_path):
 
 
 def test_lowerer_rejects_unallowlisted_type(tmp_path):
-    draft = load_draft("examples/create_user_outbox_safe/draft.yaml")
+    draft = load_draft(ROOT / "examples/create_user_outbox_safe/draft.yaml")
     draft.raw["input_type"] = "EvilType"
     report = verify_draft(draft)
     assert report.status == "passed"

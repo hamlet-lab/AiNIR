@@ -29,7 +29,7 @@ python -m ainir conformance golden
 python scripts/check_offline_evidence_providers.py
 python scripts/check_mcp_tool_call_profile.py
 python scripts/check_openai_function_tool_adapter.py
-python scripts/run_phase30_v1_rc_candidate_check.py --mode quick-integrity
+python -m ainir conformance release-candidate --mode quick-integrity
 python scripts/check_distribution_contracts.py
 ```
 

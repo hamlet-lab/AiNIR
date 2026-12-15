@@ -16,7 +16,7 @@ Describe the smallest user-visible or contract-level change.
 - [ ] Full `python -m pytest -q -p no:cacheprovider` passed
 - [ ] Negative conformance passed
 - [ ] Golden traces passed
-- [ ] Phase 30 quick-integrity passed
+- [ ] Release-candidate quick-integrity (`python -m ainir conformance release-candidate --mode quick-integrity`) passed
 - [ ] Documentation and compatibility impact updated
 
 ## Boundary checks
