@@ -18,7 +18,7 @@ Out of scope for the current public demo:
 - claiming production readiness
 
 
-## Phase 24 grounding boundary
+## Grounding boundary
 
 In the current pre-v1 public profile, AiNIR does not emit concrete downstream schema groundings. `VerifiedIntentPacket.slots.groundings` is empty, and `grounding_status.status` is `consumer_must_ground`. Future consumers must verify source/filter/projection grounding themselves.
 

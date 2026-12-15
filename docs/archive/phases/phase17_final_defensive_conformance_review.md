@@ -27,7 +27,7 @@ The first decision means the repository may be uploaded to a private GitHub repo
 ## Command
 
 ```bash
-python scripts/run_phase17_final_review.py --out-dir /tmp/ainir_phase17_review
+python docs/archive/phases/phase17_review/run_phase17_final_review.py --out-dir /tmp/ainir_phase17_review
 ```
 
 ## Boundaries

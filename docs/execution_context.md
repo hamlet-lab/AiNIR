@@ -1,6 +1,6 @@
 # Trusted Execution Context
 
-Pre-v1 Phase 5 separates runtime context from model-authored draft metadata.
+AiNIR separates runtime context from model-authored draft metadata.
 
 A draft may contain a field such as:
 

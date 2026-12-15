@@ -12,9 +12,16 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 - clarified that AiNIR now includes bounded non-executing host-integration examples without claiming a production downstream execution runtime;
 - production PyPI publishing now carries the exact source release version into a separate post-upload runner that re-installs that version from the public PyPI index, verifies installed metadata, and runs both module and console demos outside a source checkout;
 - historical phase prose, superseded RC patch notes, and the completed public-launch candidate record are grouped under `docs/archive/` so maintained documentation has a smaller front-stage surface while provenance remains available.
+- repository conformance suites moved from `src/ainir/phase18_*.py` … `phase30_*.py` into `src/ainir/conformance_suites/`, one module per `ainir conformance <suite>` command with a uniform `run_<suite>_suite()` entry point. These modules were never part of the stable Python contract surface; the stable CLI, hidden legacy CLI aliases, report fields, and artifact contract identifiers are unchanged;
+- the thin `scripts/run_phase*.py` wrappers are removed in favour of `python -m ainir conformance <suite>`; CI, `AGENTS.md`, and `CONTRIBUTING.md` call the CLI directly. The one-off Phase 17 review script and its recorded report moved to `docs/archive/phases/phase17_review/`;
+- test files are named by subject (`tests/test_trust_gate.py`, `tests/test_golden_traces.py`, …) instead of by development phase or patch number;
+- maintainer-only guides (PyPI publishing, distribution contracts, CI supply-chain pins, GitHub settings, release checks, output paths) moved to `docs/maintainers/`; the docs index now reaches every maintained document and maintained doc titles no longer carry phase numbers.
 
 ### Fixed
 
+- conformance suites and tests no longer depend on the process working directory: fixtures resolve from the source checkout, so the full suite passes when launched from outside the repository root (28 tests previously failed there);
+- removed links to the deleted `docs/public_launch_kit.md` from `README.md`, the docs index, and the GitHub settings guide;
+- `scripts/run_release_candidate_review.py` looked for the Phase 13 reassessment at its pre-archive path.
 - packaged public-demo fixtures are kept byte-for-byte aligned with their repository example sources and guarded by a regression check.
 
 ## 1.0.0rc2

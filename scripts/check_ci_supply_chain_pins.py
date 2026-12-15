@@ -33,7 +33,7 @@ def main() -> int:
     if 'npm install -g' in text:
         failures.append('workflow still performs global npm install')
     full_pytest = 'python -m pytest -q -p no:cacheprovider'
-    quick_gate = 'python scripts/run_phase30_v1_rc_candidate_check.py --mode quick-integrity'
+    quick_gate = 'python -m ainir conformance release-candidate --mode quick-integrity'
     if full_pytest not in text:
         failures.append('workflow does not run the full Python test suite')
     if quick_gate in text and full_pytest in text and text.index(full_pytest) > text.index(quick_gate):

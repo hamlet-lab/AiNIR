@@ -47,28 +47,28 @@ jobs:
         run: |
           python -m ainir registry snapshot --evolution --out "$RUNNER_TEMP/ainir-registry-snapshot.json" --json
           python -m ainir registry diff "$RUNNER_TEMP/ainir-registry-snapshot.json" "$RUNNER_TEMP/ainir-registry-snapshot.json" --json
-          python -m pytest -q -p no:cacheprovider tests/test_p4_registry_evolution_and_replay.py
+          python -m pytest -q -p no:cacheprovider tests/test_registry_evolution_and_replay.py
 
       - name: Validate offline EvidenceProvider contracts and no-auto-promotion boundary
         run: |
           python scripts/check_offline_evidence_providers.py --out-dir "$RUNNER_TEMP/ainir-offline-evidence"
-          python -m pytest -q -p no:cacheprovider tests/test_p5_offline_evidence_providers.py
+          python -m pytest -q -p no:cacheprovider tests/test_offline_evidence_providers.py
 
       - name: Validate bounded non-executing MCP tool-call preflight
         run: |
           python scripts/check_mcp_tool_call_profile.py --out-dir "$RUNNER_TEMP/ainir-mcp-tool-call-profile"
           python -m ainir mcp profile
           python -m ainir mcp conformance --out-dir "$RUNNER_TEMP/ainir-mcp-conformance"
-          python -m pytest -q -p no:cacheprovider tests/test_p6_mcp_tool_call_profile.py
+          python -m pytest -q -p no:cacheprovider tests/test_mcp_tool_call_profile.py
 
       - name: Validate external MCP authoring and OpenAI function-call host preflight
         run: |
           python scripts/check_openai_function_tool_adapter.py --out-dir "$RUNNER_TEMP/ainir-openai-function-tool"
           python -m ainir openai function-tool assess examples/openai_function_tool/tool_definition.json examples/openai_function_tool/function_call.json examples/openai_function_tool/host_binding.json examples/openai_function_tool/host_input.json --out-dir "$RUNNER_TEMP/ainir-openai-preflight" --json
-          python -m pytest -q -p no:cacheprovider tests/test_p7_openai_host_adapter_and_mcp_authoring.py
+          python -m pytest -q -p no:cacheprovider tests/test_openai_host_adapter_and_mcp_authoring.py
 
-      - name: Phase 30 v1.0 RC candidate quick integrity check
-        run: python scripts/run_phase30_v1_rc_candidate_check.py --mode quick-integrity
+      - name: Release-candidate quick integrity check
+        run: python -m ainir conformance release-candidate --mode quick-integrity
 
   python-compat:
     name: python-${{ matrix.python-version }}-public-contracts
@@ -92,7 +92,7 @@ jobs:
           python -m pip install -c requirements.lock.txt -e ".[dev]"
       - name: Run version, resource, registry, and Trust Gate compatibility checks
         run: |
-          python -m pytest -q -p no:cacheprovider -m "not distribution" tests/test_release_identity_and_resources.py tests/test_phase1_registry.py tests/test_phase18_trust_gate.py tests/test_p4_registry_evolution_and_replay.py tests/test_p5_offline_evidence_providers.py tests/test_p6_mcp_tool_call_profile.py tests/test_p7_openai_host_adapter_and_mcp_authoring.py
+          python -m pytest -q -p no:cacheprovider -m "not distribution" tests/test_release_identity_and_resources.py tests/test_safety_registry.py tests/test_trust_gate.py tests/test_registry_evolution_and_replay.py tests/test_offline_evidence_providers.py tests/test_mcp_tool_call_profile.py tests/test_openai_host_adapter_and_mcp_authoring.py
           python -m ainir --help
           python -m ainir profile validate ainir.public-demo.v1
           python -m ainir mcp profile
