@@ -44,6 +44,9 @@ Python package metadata derives from `src/ainir/_version.py`. The private npm pa
 - `ainir mcp normalize`
 - `ainir mcp assess`
 - `ainir mcp conformance`
+- `ainir mcp draft`
+- `ainir mcp approve`
+- `ainir mcp verify-approval`
 - `ainir registry list`
 - `ainir registry show`
 - `ainir registry snapshot`
@@ -71,6 +74,7 @@ Historical flat and phase-tagged commands are hidden from help but accepted for 
 - `ainir.mcp_tool_call` deterministic MCP descriptor/envelope/context/assessment APIs
 - `ainir.mcp_host_adapter` host-owned non-executing reference adapter
 - `ainir.mcp_conformance` deterministic MCP preflight conformance
+- `ainir.mcp_drafting` draft, approve and replay reviewed MCP profiles from `tools/list` descriptors
 - `TrustGateDecision.as_public_dict()`
 - `convert_trust_receipt_contract()`
 - `verify_trust_receipt_artifact()`
@@ -100,6 +104,8 @@ Stable identifiers:
 - `ainir.mcp-tool-call-assessment.v1`
 - `ainir.mcp-tool-call-conformance-pack.v1`
 - `ainir.mcp-tool-call-conformance-report.v1`
+- `ainir.mcp-tool-call-profile-draft.v1`
+- `ainir.mcp-profile-approval-record.v1`
 
 ## Python resource surface
 

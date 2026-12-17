@@ -74,6 +74,12 @@ MCP_TOOL_CALL_CONFORMANCE_PACK_CONTRACT: Final = "ainir.mcp-tool-call-conformanc
 MCP_TOOL_CALL_CONFORMANCE_REPORT_KIND: Final = "AiNIRMCPToolCallConformanceReport"
 MCP_TOOL_CALL_CONFORMANCE_REPORT_CONTRACT: Final = "ainir.mcp-tool-call-conformance-report.v1"
 
+MCP_TOOL_CALL_PROFILE_DRAFT_KIND: Final = "AiNIRMCPToolCallProfileDraft"
+MCP_TOOL_CALL_PROFILE_DRAFT_CONTRACT: Final = "ainir.mcp-tool-call-profile-draft.v1"
+
+MCP_PROFILE_APPROVAL_RECORD_KIND: Final = "AiNIRMCPProfileApprovalRecord"
+MCP_PROFILE_APPROVAL_RECORD_CONTRACT: Final = "ainir.mcp-profile-approval-record.v1"
+
 OPENAI_FUNCTION_CALL_BINDING_KIND: Final = "AiNIROpenAIFunctionCallBinding"
 OPENAI_FUNCTION_CALL_BINDING_CONTRACT: Final = "ainir.openai-function-call-binding.v1"
 
@@ -163,6 +169,20 @@ _ARTIFACT_CONTRACTS: Final = (
         kind=MCP_TOOL_CALL_CONFORMANCE_REPORT_KIND,
         identifier=MCP_TOOL_CALL_CONFORMANCE_REPORT_CONTRACT,
         schema="mcp_tool_call_conformance_report.schema.json",
+        status="implemented",
+    ),
+    ArtifactContractInfo(
+        name="mcp_tool_call_profile_draft",
+        kind=MCP_TOOL_CALL_PROFILE_DRAFT_KIND,
+        identifier=MCP_TOOL_CALL_PROFILE_DRAFT_CONTRACT,
+        schema="mcp_tool_call_profile_draft.schema.json",
+        status="implemented",
+    ),
+    ArtifactContractInfo(
+        name="mcp_profile_approval_record",
+        kind=MCP_PROFILE_APPROVAL_RECORD_KIND,
+        identifier=MCP_PROFILE_APPROVAL_RECORD_CONTRACT,
+        schema="mcp_profile_approval_record.schema.json",
         status="implemented",
     ),
 
@@ -342,6 +362,10 @@ __all__ = [
     "LEGACY_TRUST_RECEIPT_VERSION",
     "MCP_TOOL_CALL_CONFORMANCE_PACK_CONTRACT",
     "MCP_TOOL_CALL_CONFORMANCE_PACK_KIND",
+    "MCP_TOOL_CALL_PROFILE_DRAFT_CONTRACT",
+    "MCP_TOOL_CALL_PROFILE_DRAFT_KIND",
+    "MCP_PROFILE_APPROVAL_RECORD_CONTRACT",
+    "MCP_PROFILE_APPROVAL_RECORD_KIND",
     "PROFILE_MANIFEST_CONTRACT",
     "PROFILE_MANIFEST_KIND",
     "REGISTRY_DIFF_CONTRACT",

@@ -4,6 +4,10 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 
 ## Unreleased
 
+### Added
+
+- `ainir mcp draft`, `ainir mcp approve` and `ainir mcp verify-approval` (Python: `ainir.mcp_drafting`): propose MCP contracts from a server's `tools/list` result, approve them per tool as a named reviewer, and replay the approval. Drafts are never usable for assessment; descriptions are never read; missing annotations take the most restrictive MCP defaults; lowering risk needs a recorded justification; approval generates and runs a conformance pack. New artifact contracts `ainir.mcp-tool-call-profile-draft.v1` and `ainir.mcp-profile-approval-record.v1` with public schemas.
+
 ### Changed
 
 - reconciled current-state documentation after the public GitHub/PyPI launch so pre-publication private-trial instructions are no longer presented as the active release state;

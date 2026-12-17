@@ -67,6 +67,13 @@ jobs:
           python -m ainir openai function-tool assess examples/openai_function_tool/tool_definition.json examples/openai_function_tool/function_call.json examples/openai_function_tool/host_binding.json examples/openai_function_tool/host_input.json --out-dir "$RUNNER_TEMP/ainir-openai-preflight" --json
           python -m pytest -q -p no:cacheprovider tests/test_openai_host_adapter_and_mcp_authoring.py
 
+      - name: Validate MCP contract drafting, reviewer approval and approval replay
+        run: |
+          python -m ainir mcp draft examples/mcp_profile_draft/tools_list.json --out "$RUNNER_TEMP/ainir-mcp-draft/draft" --profile-id example.notes.v1 --server-id mcp.server.notes.example --server-origin mcp+stdio://notes.example
+          python -m ainir mcp approve "$RUNNER_TEMP/ainir-mcp-draft/draft" --reviewer ci.reviewer --out "$RUNNER_TEMP/ainir-mcp-draft/approved" --decisions examples/mcp_profile_draft/decisions.yaml --approved-at 2026-12-18T00:00:00Z
+          python -m ainir mcp verify-approval "$RUNNER_TEMP/ainir-mcp-draft/approved" --draft "$RUNNER_TEMP/ainir-mcp-draft/draft"
+          python -m pytest -q -p no:cacheprovider tests/test_mcp_profile_drafting.py
+
       - name: Release-candidate quick integrity check
         run: python -m ainir conformance release-candidate --mode quick-integrity
 

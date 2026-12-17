@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 from typing import Any, Mapping, Sequence
 
+import yaml
+
 from ._version import __version__
 from .canonical import sha256_bytes, sha256_json
 from .contract_validation import validate_replay_report, validate_trust_gate_decision
@@ -42,6 +44,14 @@ from .mcp_conformance import (
     validate_mcp_conformance_pack,
 )
 from .mcp_authoring import MCPProfileAuthoringError, initialize_mcp_profile
+from .mcp_drafting import (
+    MCPProfileDraftError,
+    approve_mcp_profile_draft,
+    draft_mcp_profile,
+    load_mcp_profile_draft,
+    load_mcp_tools_list,
+    verify_mcp_profile_approval,
+)
 from .mcp_tool_call import (
     BUILTIN_MCP_PROFILE_ID,
     MCPToolCallError,
@@ -291,6 +301,29 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_init.add_argument("--server-id", default=None)
     mcp_init.add_argument("--server-origin", default=None)
     mcp_init.add_argument("--authorization-audience", default=None)
+    mcp_draft = mcp_sub.add_parser("draft", help="draft a profile from an MCP tools/list result for human review (not usable until approved)")
+    mcp_draft.add_argument("tools_list", help="tools/list result or JSON-RPC response JSON")
+    mcp_draft.add_argument("--out", required=True, help="empty directory for the draft")
+    mcp_draft.add_argument("--profile-id", required=True)
+    mcp_draft.add_argument("--server-id", required=True)
+    mcp_draft.add_argument("--server-origin", required=True)
+    mcp_draft.add_argument("--authorization-audience", default=None)
+    mcp_draft.add_argument("--profile-version", default="1.0")
+    mcp_draft.add_argument("--protocol-version", action="append", default=None, dest="protocol_versions")
+    mcp_draft.add_argument("--baseline", default=None, help="previously approved profile.yaml; unchanged tools carry forward")
+    mcp_draft.add_argument("--json", action="store_true")
+    mcp_approve = mcp_sub.add_parser("approve", help="approve a draft as a named reviewer and emit a reviewed profile")
+    mcp_approve.add_argument("draft")
+    mcp_approve.add_argument("--reviewer", required=True)
+    mcp_approve.add_argument("--out", required=True, help="empty directory for the approved profile")
+    mcp_approve.add_argument("--decisions", default=None, help="YAML/JSON file with per-tool accept/override/exclude decisions")
+    mcp_approve.add_argument("--exclude", action="append", default=[], help="exclude a tool (repeatable)")
+    mcp_approve.add_argument("--approved-at", default=None)
+    mcp_approve.add_argument("--json", action="store_true")
+    mcp_verify_approval = mcp_sub.add_parser("verify-approval", help="replay an approval from its draft and recorded decisions")
+    mcp_verify_approval.add_argument("approved")
+    mcp_verify_approval.add_argument("--draft", required=True)
+    mcp_verify_approval.add_argument("--json", action="store_true")
     mcp_normalize = mcp_sub.add_parser("normalize", help="bind a descriptor and proposed tools/call into a deterministic envelope")
     mcp_normalize.add_argument("descriptor")
     mcp_normalize.add_argument("call")
@@ -794,6 +827,88 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"cases: {cases_path}")
         print("execution_performed: false")
         return 0
+
+    if args.command == "mcp" and args.mcp_command == "draft":
+        try:
+            tools = load_mcp_tools_list(args.tools_list)
+            draft_path = draft_mcp_profile(
+                tools,
+                args.out,
+                profile_id=args.profile_id,
+                server_id=args.server_id,
+                server_origin=args.server_origin,
+                authorization_audience=args.authorization_audience,
+                profile_version=args.profile_version,
+                protocol_versions=args.protocol_versions,
+                baseline_profile=args.baseline,
+            )
+            _root, draft = load_mcp_profile_draft(Path(args.out))
+        except (MCPProfileDraftError, MCPToolCallError, OSError, ValueError) as exc:
+            print(f"MCP profile draft failed: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(draft, indent=2, ensure_ascii=False))
+        else:
+            print(f"draft: {draft_path}")
+            print(f"review_sheet: {Path(args.out) / 'REVIEW.md'}")
+            print(f"draft_id: {draft['draft_id']}")
+            print("usable_for_assessment: false")
+            for entry in draft["tools"]:
+                proposed = entry["proposed"]
+                blocking = [item["code"] for item in entry["findings"] if item["severity"] == "blocking"]
+                notes = sum(1 for item in entry["findings"] if item["severity"] != "blocking")
+                status = "BLOCKED " + ",".join(blocking) if blocking else "ready"
+                print(f"  {entry['name']}: {proposed['risk_class']} / {proposed['decision_mode']} / {entry['origin']} / {status} / notes={notes}")
+            for item in draft["unsupported_tools"]:
+                print(f"  {item['name']}: unsupported (excluded automatically)")
+            for name in draft["removed_since_baseline"]:
+                print(f"  {name}: removed since baseline")
+            print("execution_performed: false")
+        return 0
+
+    if args.command == "mcp" and args.mcp_command == "approve":
+        try:
+            decisions = None
+            if args.decisions:
+                decisions = yaml.safe_load(Path(args.decisions).read_text(encoding="utf-8"))
+            paths = approve_mcp_profile_draft(
+                args.draft,
+                args.out,
+                reviewer_id=args.reviewer,
+                approved_at=args.approved_at,
+                decisions=decisions,
+                exclude=args.exclude,
+            )
+            approval = load_mcp_json_mapping(paths["approval"], label="MCP profile approval record")
+        except (MCPProfileDraftError, MCPToolCallError, OSError, ValueError) as exc:
+            print(f"MCP profile approval failed: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps({"paths": {key: str(value) for key, value in paths.items()}, "approval": approval}, indent=2, ensure_ascii=False))
+        else:
+            print(f"profile: {paths['profile']}")
+            print(f"cases: {paths['cases']}")
+            print(f"approval: {paths['approval']}")
+            print(f"approval_id: {approval['approval_id']}")
+            print(f"reviewer: {approval['reviewer_id']}")
+            for item in approval["decisions"]:
+                extra = f" ({'; '.join(item['risk_reductions'])})" if item["risk_reductions"] else ""
+                print(f"  {item['name']}: {item['action']}{extra}")
+            print("execution_performed: false")
+        return 0
+
+    if args.command == "mcp" and args.mcp_command == "verify-approval":
+        report = verify_mcp_profile_approval(args.approved, args.draft)
+        if args.json:
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+        else:
+            print(f"approval_replay_valid: {report['valid']}")
+            print(f"approval_id: {report['approval_id']}")
+            for item in report["checks"]:
+                if item["status"] != "passed":
+                    print(f"[failed] {item['check']} expected={item['expected']} actual={item['actual']}")
+            print("execution_performed: false")
+        return 0 if report["valid"] else 2
 
     if args.command == "mcp" and args.mcp_command == "profile":
         try:
