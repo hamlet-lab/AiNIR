@@ -122,6 +122,18 @@ python -m ainir trust evaluate examples/create_user_outbox_safe/draft.yaml --jso
 
 On Windows PowerShell, replace `/tmp/...` with `$env:TEMP\...`.
 
+### Keep a receipt for every decision
+
+Each decision, passed or refused, can be issued as a `TrustReceipt` and checked again later:
+
+```bash
+ainir receipt issue examples/create_user_outbox_safe/draft.yaml --out-dir /tmp/ainir_receipt
+ainir receipt verify /tmp/ainir_receipt/*.receipt.json
+ainir receipt replay /tmp/ainir_receipt/*.receipt.json
+```
+
+`replay` re-checks the decision against the registry snapshot recorded in the receipt. See [`docs/trust_receipt.md`](docs/trust_receipt.md).
+
 Want the guided path? Start with [`START_HERE.md`](START_HERE.md).
 
 ## Integrate in 5 minutes
