@@ -113,6 +113,7 @@ AiNIR also contains bounded preflight examples for:
 
 - [`integration_quickstart.py`](integration_quickstart.py) — the smallest Python host-preflight integration using the bundled reviewed read-only profile;
 - [`mcp_tool_call/`](mcp_tool_call/) — MCP `tools/call` assessment without contacting or executing the server;
+- [`mcp_profile_draft/`](mcp_profile_draft/) — draft a reviewed MCP profile from a server's `tools/list`, approve it, replay the approval;
 - [`openai_function_tool/`](openai_function_tool/) — assessment of already-observed completed OpenAI function-call artifacts;
 - [`offline_evidence_provider/`](offline_evidence_provider/) — deterministic evidence-candidate validation without automatic Trust Gate promotion.
 

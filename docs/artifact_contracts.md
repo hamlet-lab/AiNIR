@@ -25,6 +25,8 @@ AiNIR RC2 uses phase-independent public identifiers while retaining exact replay
 | MCP tool-call assessment | `ainir.mcp-tool-call-assessment.v1` | none |
 | MCP conformance pack | `ainir.mcp-tool-call-conformance-pack.v1` | none |
 | MCP conformance report | `ainir.mcp-tool-call-conformance-report.v1` | none |
+| MCP tool-call profile draft | `ainir.mcp-tool-call-profile-draft.v1` | none |
+| MCP profile approval record | `ainir.mcp-profile-approval-record.v1` | none |
 | OpenAI function-call binding | `ainir.openai-function-call-binding.v1` | none |
 | OpenAI function-tool preflight | `ainir.openai-function-tool-preflight.v1` | none |
 
@@ -80,6 +82,7 @@ The HMAC signed-bundle adapter demonstrates local integrity, not public-key issu
 - `ainir.mcp_host_adapter`: non-executing host-owned reference adapter;
 - `ainir.mcp_conformance`: bundled and file-bound deterministic MCP preflight conformance;
 - `ainir.mcp_authoring`: fixed-semantics external MCP profile scaffold;
+- `ainir.mcp_drafting`: proposed contracts from untrusted `tools/list` descriptors, reviewer approval and approval replay;
 - `ainir.openai_function_tool_adapter`: completed function-call binding and non-executing P6 preflight;
 - `ainir.trust_receipt_store.convert_trust_receipt_contract`: explicit stable/legacy conversion;
 - `ainir.trust_receipt_store.verify_trust_receipt_artifact`: structural and self-hash verification.

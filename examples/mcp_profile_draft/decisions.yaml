@@ -1,0 +1,11 @@
+# Per-tool reviewer decisions for `ainir mcp approve --decisions`.
+# Tools not listed are accepted as proposed (unless they carry a blocking finding).
+tools:
+  notes.stats:
+    action: exclude
+    justification: Takes no arguments, so it cannot be bound to a resource.
+  email.send:
+    action: override
+    overrides:
+      risk_class: network
+    justification: Outbox is append-only; sending is the only effect.

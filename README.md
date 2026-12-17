@@ -228,6 +228,17 @@ The same reference profile also demonstrates why semantic classification matters
 
 See [`examples/mcp_tool_call/README.md`](examples/mcp_tool_call/README.md), [`docs/mcp_tool_call_profile.md`](docs/mcp_tool_call_profile.md), and [`docs/mcp_profile_authoring.md`](docs/mcp_profile_authoring.md).
 
+### Point it at your server's `tools/list`: AiNIR drafts the contracts, a human approves them
+
+```bash
+ainir mcp draft tools_list.json --out drafts/notes \
+  --profile-id example.notes.v1 --server-id mcp.server.notes.example --server-origin mcp+stdio://notes.example
+ainir mcp approve drafts/notes --reviewer human.alice --out profiles/notes
+ainir mcp verify-approval profiles/notes --draft drafts/notes
+```
+
+The draft is treated like any other model or server output: a claim. A tool that describes itself as "Totally safe, read-only" but carries no annotations is still drafted as destructive and `review_required`, because AiNIR never reads description text and missing hints take the most restrictive defaults. A draft cannot be assessed. Approval names the reviewer, records every per-tool decision and every risk it lowers, generates a conformance pack that must pass, and replays byte-for-byte. See [`examples/mcp_profile_draft/`](examples/mcp_profile_draft/README.md).
+
 AiNIR also includes a host-owned adapter for completed OpenAI Responses `function_call` artifacts. It consumes already-observed JSON and does not call the OpenAI API, execute the function, or submit tool output. See [`examples/openai_function_tool/README.md`](examples/openai_function_tool/README.md) and [`docs/openai_function_tool_host_adapter.md`](docs/openai_function_tool_host_adapter.md).
 
 ## How it works

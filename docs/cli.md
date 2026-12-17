@@ -18,6 +18,9 @@ ainir mcp init <directory> --profile-id <id> --tool-name <name>
 ainir mcp normalize <descriptor.json> <call.json> <transport.json>
 ainir mcp assess <descriptor.json> <call.json> <transport.json> <host-input.json>
 ainir mcp conformance [--profile <profile.yaml>] [--cases <cases.yaml>]
+ainir mcp draft <tools_list.json> --out <dir> --profile-id <id> --server-id <id> --server-origin <origin>
+ainir mcp approve <draft-dir> --reviewer <id> --out <dir> [--decisions <decisions.yaml>] [--exclude <tool>]
+ainir mcp verify-approval <approved-dir> --draft <draft-dir>
 ainir openai function-tool normalize <tool.json> <function-call.json> <host-binding.json>
 ainir openai function-tool assess <tool.json> <function-call.json> <host-binding.json> <host-input.json>
 ainir lower <draft> --out-dir <directory>
@@ -138,5 +141,7 @@ For current or migrated replay, exit code `0` means the replay procedure was val
 `mcp init` emits a fixed-semantics read-only profile and four file-bound conformance cases. External profiles cannot use the bundled internal scenario shorthand.
 
 `openai function-tool normalize` accepts a completed host-observed function call and creates a content-bound OpenAI binding plus MCP envelope. `assess` adds the P6 host context and assessment. Both are local-only; `openai_api_called`, `tool_output_submitted`, and `execution_performed` remain false.
+
+`mcp draft` turns a server's `tools/list` result into proposed contracts that are never usable for assessment. `mcp approve` records a named reviewer's per-tool decisions, writes a reviewed profile with a generated conformance pack, and refuses if any blocking finding is unresolved or the pack does not pass. `mcp verify-approval` replays the approval from the draft and must reproduce the same profile bytes and approval hash.
 
 See `mcp_profile_authoring.md` and `openai_function_tool_host_adapter.md`.
