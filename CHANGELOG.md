@@ -37,6 +37,8 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 - MCP clients that speak the stateless revision `2026-07-28` had every call refused, because the proxy read the protocol version only from `initialize`; it now reads it from each request's `_meta`.
 - Clients that negotiate the handshake revisions `2024-11-05`, `2025-03-26` or `2025-06-18` (common in desktop apps) had every call refused as an invalid envelope. These revisions are now supported (new drafts cover them); a profile that leaves the negotiated revision out makes the proxy refuse at `initialize` with the reason, and an invalid envelope names the failed check.
 - Two proxy processes writing to the same receipt directory could fork the hash chain; appends now take a cross-process file lock and continue from the log's real end.
+- A waiting call now sends its first progress notification before the proxy first looks for a decision, so a client hears that it is waiting even when a person approves at once.
+- The private-trial packaging scan skips the untracked `node_modules` install (its packages ship `dist/` folders); a tracked `node_modules` is still refused.
 - The proxy aborted with a Python fatal error, instead of exiting with the upstream's code, when the upstream server exited while the client was still connected.
 
 - conformance suites and tests no longer depend on the process working directory: fixtures resolve from the source checkout, so the full suite passes when launched from outside the repository root (28 tests previously failed there);

@@ -1210,13 +1210,10 @@ class ProxyRelay:
                 if cancelled.is_set():
                     outcome = "cancelled"
                     break
-                status = gate.status(approval_request_id, self.policy.clock())
-                if status.status != "pending":
-                    break
                 now = time.monotonic()
-                if now >= deadline:
-                    break
-                if progress_token is not None and now >= next_progress:
+                # Tell the client it is waiting before the first look at the
+                # store, so it hears so even when a person answers at once.
+                if progress_token is not None and now >= next_progress and now < deadline:
                     progress += 1
                     channel.send({
                         "jsonrpc": "2.0",
@@ -1228,6 +1225,11 @@ class ProxyRelay:
                         },
                     })
                     next_progress = now + PROGRESS_INTERVAL_SECONDS
+                status = gate.status(approval_request_id, self.policy.clock())
+                if status.status != "pending":
+                    break
+                if now >= deadline:
+                    break
                 cancelled.wait(min(gate.poll_seconds, max(0.0, deadline - now)))
             if self.closed.is_set() or cancelled.is_set():
                 outcome = "cancelled"
