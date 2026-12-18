@@ -41,7 +41,11 @@ BUILTIN_MCP_PROFILE_ID = "ainir.mcp.reference.workspace.v1"
 BUILTIN_MCP_PROFILE_PACKAGE = "ainir.mcp_profiles.reference_v1"
 MCP_PROFILE_FILENAME = "profile.yaml"
 MCP_CONFORMANCE_FILENAME = "cases.yaml"
-SUPPORTED_MCP_PROTOCOL_VERSIONS = frozenset({"2025-11-25", "2026-07-28"})
+# tools/call has the same request shape in every revision listed here: the
+# handshake revisions (initialize, then requests over one session) from
+# 2024-11-05 to 2025-11-25, and the stateless revision 2026-07-28.  Desktop
+# clients still negotiate the older handshake revisions.
+SUPPORTED_MCP_PROTOCOL_VERSIONS = frozenset({"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"})
 
 MCP_EFFECT_VOCABULARY = frozenset({
     "effect.resource.read",
@@ -1017,7 +1021,9 @@ def build_mcp_host_context(
 ) -> dict[str, Any]:
     envelope_validation = validate_mcp_tool_call_envelope(envelope)
     if not envelope_validation.valid:
-        raise MCPToolCallError("cannot bind an invalid MCP tool-call envelope")
+        failed = sorted(str(item.get("check")) for item in envelope_validation.checks if item.get("status") == "failed")
+        detail = f" (failed: {', '.join(failed)}; supported MCP protocol versions: {', '.join(sorted(SUPPORTED_MCP_PROTOCOL_VERSIONS))})" if failed else ""
+        raise MCPToolCallError("cannot bind an invalid MCP tool-call envelope" + detail)
     envelope_hash = str(envelope["envelope_sha256"])
     resources_hash = str(envelope["requested_resources_sha256"])
     consent: dict[str, Any] = {

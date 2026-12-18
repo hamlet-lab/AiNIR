@@ -196,7 +196,9 @@ def _copy_repo_to_temp() -> Path:
     temp_parent = Path(tempfile.mkdtemp(prefix='ainir_phase26_trial_', dir=str(_safe_trial_temp_parent())))
     work_root = temp_parent / 'repo'
     ignore = shutil.ignore_patterns(
-        '.git', '__pycache__', '*.pyc', '.pytest_cache', *LOCAL_TEMP_DIR_PATTERNS
+        # node_modules is an untracked install from package-lock.json (npm ci);
+        # tracked files are checked separately by the git-tracked scan.
+        '.git', '__pycache__', '*.pyc', '.pytest_cache', 'node_modules', *LOCAL_TEMP_DIR_PATTERNS
     )
     shutil.copytree(ROOT, work_root, ignore=ignore)
     return work_root
@@ -228,6 +230,11 @@ def _scan_packaging_cleanliness(work_root: Path) -> dict[str, Any]:
         # Cache dirs are ignored here so local imports do not create noisy failures.
         # Git-tracked cache artifacts are checked by _scan_git_tracked_packaging_cleanliness.
         if parts & {'__pycache__', '.pytest_cache'}:
+            continue
+        # node_modules is the untracked install `npm ci` makes from
+        # package-lock.json; its packages ship their own dist/ folders. A
+        # tracked node_modules is still caught by the git-tracked scan.
+        if 'node_modules' in parts:
             continue
         if parts & (FORBIDDEN_DIRS - {'__pycache__', '.pytest_cache'}):
             findings.append(f'forbidden_generated_path:{rel}')

@@ -38,6 +38,7 @@ import stat
 from typing import Any, Mapping, Sequence
 
 from .canonical import sha256_json
+from .winacl import make_private
 from .mcp_approvals import MCPApprovalError, validate_approver_id
 from .signing import (
     SigningError,
@@ -52,6 +53,9 @@ from .signing import (
 
 PROXY_CONFIG_KIND = "AiNIRMCPProxyConfig"
 PROXY_CONFIG_CONTRACT = "ainir.mcp-proxy-config.v1"
+# v2 adds the HTTP settings.  A configuration without them is still written
+# (and accepted) as v1, so existing signed files keep working unchanged.
+PROXY_CONFIG_CONTRACT_V2 = "ainir.mcp-proxy-config.v2"
 TRUST_FILE_KIND = "AiNIRMCPTrustedConfigSigners"
 TRUST_FILE_CONTRACT = "ainir.mcp-trusted-config-signers.v1"
 REFUSALS_DIRNAME = "proxy_start_refusals"
@@ -63,6 +67,24 @@ _CONFIG_KEYS = frozenset({
     "receipts_dir", "signing_key_path", "signing_key_id", "approvers", "approvals_dir", "approval_wait",
     "approval_ttl", "transactions_dir", "transactions_enabled",
 })
+_HTTP_CONFIG_KEYS = frozenset({"upstream_url", "upstream_headers_env", "http_listen"})
+_CONFIG_KEYS_V2 = _CONFIG_KEYS | _HTTP_CONFIG_KEYS
+_CONTRACT_KEYS = {PROXY_CONFIG_CONTRACT: _CONFIG_KEYS, PROXY_CONFIG_CONTRACT_V2: _CONFIG_KEYS_V2}
+HTTP_LISTEN_KEYS = frozenset({
+    "host", "port", "path", "token_file", "tls_cert_file", "tls_key_file", "allowed_origins", "allowed_hosts",
+})
+
+
+def config_contract_for(config: Mapping[str, Any]) -> str:
+    """Which contract a configuration body belongs to (by its exact key set)."""
+
+    keys = set(config)
+    for contract, expected in _CONTRACT_KEYS.items():
+        if keys == expected:
+            return contract
+    unknown = sorted(keys - _CONFIG_KEYS_V2)
+    missing = sorted(_CONFIG_KEYS - keys)
+    raise MCPProxyConfigError(f"configuration fields do not match the contract (unknown {unknown}, missing {missing})")
 
 
 class MCPProxyConfigError(ValueError):
@@ -76,47 +98,59 @@ def _iso_now() -> str:
 # -- private paths ------------------------------------------------------------
 
 
-def private_path_problems(path: str | Path, *, label: str, must_exist: bool = True) -> list[str]:
+def private_path_problems(path: str | Path, *, label: str, must_exist: bool = True, secret: bool = False) -> list[str]:
     """Why ``path`` is not private to the user running this process.
 
-    A path is private when it is owned by this user (or root) and neither its
-    group nor other users can write it; for a file the directory holding it
-    must be private too, so it cannot be swapped.  On Windows the check is
-    skipped: there file ACLs decide, and ``docs/mcp_proxy.md`` says so.
+    A path is private when it belongs to this user (or the system) and nobody
+    else can change it; for a file the directory holding it must be private
+    too, so it cannot be swapped.  A ``secret`` file (a signing key, a token)
+    must also not be readable by anyone else.
+
+    On POSIX that is the owner and the mode bits.  On Windows it is the owner
+    and the access list (DACL), read through the Win32 API (see ``winacl``).
     """
 
-    if os.name == "nt":  # pragma: no cover - not exercised in CI on POSIX
-        return []
     source = Path(path)
     problems: list[str] = []
-    euid = os.geteuid()
     targets = [source]
     if not source.is_dir():
         targets.append(source.parent)
     for target in targets:
-        try:
-            info = target.stat()
-        except FileNotFoundError:
+        if not target.exists():
             if must_exist or target is not source:
                 problems.append(f"{label}: {target} does not exist")
             continue
+        is_secret_file = secret and target is source and not source.is_dir()
+        if os.name == "nt":  # pragma: no cover - exercised on the Windows CI runner
+            from .winacl import WindowsACLError, path_problems
+
+            try:
+                problems.extend(f"{label}: {target} {why}" for why in path_problems(target, secret=is_secret_file))
+            except WindowsACLError as exc:
+                problems.append(f"{label}: cannot inspect {target}: {exc}")
+            continue
+        try:
+            info = target.stat()
         except OSError as exc:
             problems.append(f"{label}: cannot inspect {target}: {exc}")
             continue
-        if info.st_uid not in {euid, 0}:
+        if info.st_uid not in {os.geteuid(), 0}:
             problems.append(f"{label}: {target} belongs to another user (uid {info.st_uid})")
         if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
             problems.append(f"{label}: {target} can be written by other users or the group (mode {stat.S_IMODE(info.st_mode):o})")
+        if is_secret_file and info.st_mode & (stat.S_IRGRP | stat.S_IROTH):
+            problems.append(f"{label}: {target} can be read by other users or the group (mode {stat.S_IMODE(info.st_mode):o})")
     return problems
 
 
 def ensure_private_dir(path: str | Path, *, label: str) -> list[str]:
-    """Create ``path`` with mode 0700 if missing, then check it is private."""
+    """Create ``path`` private to this user if missing, then check it is private."""
 
     target = Path(path)
     if not target.exists():
         try:
             target.mkdir(parents=True, mode=0o700)
+            make_private(target)
         except OSError as exc:
             return [f"{label}: cannot create {target}: {exc}"]
     return private_path_problems(target, label=label)
@@ -132,6 +166,7 @@ def _write_private(path: Path, payload: Mapping[str, Any]) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+    make_private(temporary)
     os.replace(temporary, path)
 
 
@@ -236,15 +271,28 @@ def build_proxy_config(
     approval_wait: float = 50.0,
     approval_ttl: int = 600,
     transactions_enabled: bool = True,
+    upstream_url: str | None = None,
+    upstream_headers_env: Mapping[str, str] | None = None,
+    http_listen: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The configuration body (unsigned).  Paths are made absolute."""
+    """The configuration body (unsigned).  Paths are made absolute.
+
+    ``upstream_url`` (an MCP server reached over Streamable HTTP) replaces
+    ``upstream_command``; ``upstream_headers_env`` names environment
+    variables whose values are sent as request headers to it (the values
+    themselves are never written into the file); ``http_listen`` makes the
+    proxy serve its clients over HTTP instead of stdio.
+    """
 
     profile_path = Path(profile_dir)
     root = profile_path if profile_path.is_dir() else profile_path.parent
     if not (root / "profile.yaml").is_file():
         raise MCPProxyConfigError(f"no profile.yaml in {root}")
-    if not upstream_command:
-        raise MCPProxyConfigError("the configuration needs the upstream server command")
+    if bool(upstream_command) == bool(upstream_url):
+        raise MCPProxyConfigError("the configuration needs exactly one upstream: a server command or --upstream-url")
+    if upstream_headers_env and not upstream_url:
+        raise MCPProxyConfigError("upstream headers only apply to an HTTP upstream (--upstream-url)")
+    listen = _normalized_listen(http_listen) if http_listen is not None else None
     encoded_approvers: dict[str, str] = {}
     seen: set[str] = set()
     for approver_id, key in approvers.items():
@@ -279,9 +327,38 @@ def build_proxy_config(
         "transactions_dir": _absolute(transactions_dir),
         "transactions_enabled": bool(transactions_enabled),
     }
+    if upstream_url or listen is not None:
+        config["upstream_url"] = upstream_url
+        config["upstream_headers_env"] = dict(upstream_headers_env or {})
+        config["http_listen"] = listen
     if config["signing_key_path"] is None:
         raise MCPProxyConfigError("the receipt signing key must be a file the proxy can load")
     return config
+
+
+def _normalized_listen(listen: Mapping[str, Any]) -> dict[str, Any]:
+    unknown = sorted(set(listen) - HTTP_LISTEN_KEYS)
+    if unknown:
+        raise MCPProxyConfigError(f"unknown HTTP listen settings {unknown}")
+    out = {key: listen.get(key) for key in sorted(HTTP_LISTEN_KEYS)}
+    out["host"] = str(out["host"] or "127.0.0.1")
+    out["port"] = int(out["port"] if out["port"] is not None else 8765)
+    out["path"] = str(out["path"] or "/mcp")
+    for key in ("token_file", "tls_cert_file", "tls_key_file"):
+        out[key] = _absolute(out[key])
+    out["allowed_origins"] = [str(item) for item in out["allowed_origins"] or []]
+    out["allowed_hosts"] = [str(item) for item in out["allowed_hosts"] or []]
+    from .mcp_proxy_http import is_loopback_host
+
+    if (out["tls_cert_file"] is None) != (out["tls_key_file"] is None):
+        raise MCPProxyConfigError("--tls-cert and --tls-key go together")
+    if not is_loopback_host(out["host"]) and not (out["token_file"] and out["tls_cert_file"]):
+        raise MCPProxyConfigError(
+            f"listening on {out['host']} (not this machine only) needs a bearer token (--http-token-file) and TLS (--tls-cert, --tls-key)"
+        )
+    if not out["path"].startswith("/"):
+        raise MCPProxyConfigError("the listen path must start with /")
+    return out
 
 
 def _document_hash(document: Mapping[str, Any]) -> str:
@@ -290,13 +367,10 @@ def _document_hash(document: Mapping[str, Any]) -> str:
 
 def sign_proxy_config(config: Mapping[str, Any], *, approver_id: str, key: SigningKey) -> dict[str, Any]:
     validate_approver_id(approver_id)
-    unknown = sorted(set(config) - _CONFIG_KEYS)
-    missing = sorted(_CONFIG_KEYS - set(config))
-    if unknown or missing:
-        raise MCPProxyConfigError(f"configuration fields do not match the contract (unknown {unknown}, missing {missing})")
+    contract = config_contract_for(config)
     document: dict[str, Any] = {
         "kind": PROXY_CONFIG_KIND,
-        "version": PROXY_CONFIG_CONTRACT,
+        "version": contract,
         "config": json.loads(json.dumps(dict(config))),
         "config_sha256": sha256_json(dict(config)),
         "signed_by": approver_id,
@@ -350,10 +424,10 @@ def verify_proxy_config_document(document: Any, signers: Mapping[str, str]) -> t
     unknown = sorted(set(document) - _CONFIG_DOC_KEYS)
     if unknown:
         raise MCPProxyConfigError(f"the configuration has unknown fields {unknown}")
-    if document.get("kind") != PROXY_CONFIG_KIND or document.get("version") != PROXY_CONFIG_CONTRACT:
+    if document.get("kind") != PROXY_CONFIG_KIND or document.get("version") not in _CONTRACT_KEYS:
         raise MCPProxyConfigError("not an AiNIR proxy configuration")
     config = document.get("config")
-    if not isinstance(config, Mapping) or set(config) != _CONFIG_KEYS:
+    if not isinstance(config, Mapping) or set(config) != _CONTRACT_KEYS[str(document.get("version"))]:
         raise MCPProxyConfigError("the configuration body does not match the contract")
     if sha256_json(dict(config)) != document.get("config_sha256"):
         raise MCPProxyConfigError("the configuration was edited after it was signed (config_sha256 does not match)")
@@ -394,12 +468,20 @@ def state_path_problems(config: Mapping[str, Any]) -> list[str]:
 
     problems: list[str] = []
     problems += private_path_problems(str(config.get("profile_path")), label="profile directory")
-    problems += private_path_problems(str(config.get("signing_key_path")), label="receipt signing key")
+    problems += private_path_problems(str(config.get("signing_key_path")), label="receipt signing key", secret=True)
     problems += ensure_private_dir(str(config.get("receipts_dir")), label="receipts directory")
     if config.get("approvers"):
         problems += ensure_private_dir(str(config.get("approvals_dir")), label="approvals directory")
     if config.get("transactions_enabled"):
         problems += ensure_private_dir(str(config.get("transactions_dir")), label="transactions directory")
+    listen = config.get("http_listen")
+    if isinstance(listen, Mapping):
+        if listen.get("token_file"):
+            problems += private_path_problems(str(listen["token_file"]), label="HTTP token file", secret=True)
+        if listen.get("tls_key_file"):
+            problems += private_path_problems(str(listen["tls_key_file"]), label="TLS private key", secret=True)
+        if listen.get("tls_cert_file") and not Path(str(listen["tls_cert_file"])).is_file():
+            problems.append(f"TLS certificate {listen['tls_cert_file']} does not exist")
     return problems
 
 
@@ -495,6 +577,9 @@ __all__ = [
     "ConfigWatch",
     "MCPProxyConfigError",
     "PROXY_CONFIG_CONTRACT",
+    "PROXY_CONFIG_CONTRACT_V2",
+    "HTTP_LISTEN_KEYS",
+    "config_contract_for",
     "PROXY_CONFIG_KIND",
     "REFUSALS_DIRNAME",
     "TRUST_FILE_CONTRACT",

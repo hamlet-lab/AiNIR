@@ -45,6 +45,7 @@ from typing import Any, Iterable, Mapping
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from .winacl import make_private
 from .canonical import sha256_json
 from .signing import (
     SigningError,
@@ -253,6 +254,7 @@ def generate_approver_key(directory: str | Path, approver_id: str, passphrase: b
     private_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(private_path.parent, 0o700)
+        make_private(private_path.parent)
     except OSError:  # pragma: no cover - best effort
         pass
     if private_path.exists() or public_path.exists():
@@ -268,6 +270,7 @@ def generate_approver_key(directory: str | Path, approver_id: str, passphrase: b
         os.write(fd, data)
     finally:
         os.close(fd)
+    make_private(private_path)
     public_path.write_bytes(key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
     return {
         "approver_id": approver_id,
@@ -430,6 +433,7 @@ class ApprovalStore:
             path.mkdir(parents=True, exist_ok=True)
             try:
                 os.chmod(path, 0o700)
+                make_private(path)
             except OSError:  # pragma: no cover - best effort
                 pass
 

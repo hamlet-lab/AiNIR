@@ -2,8 +2,10 @@
   "name": "ainir-typescript-compile-fixture",
   "version": "0.0.0-private",
   "private": true,
-  "description": "Private TypeScript compile fixture; this metadata does not define the AiNIR Python release.",
+  "description": "Private fixture: the TypeScript compile check and the MCP SDK client/server used by the real-client proxy tests; this metadata does not define the AiNIR Python release.",
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@modelcontextprotocol/server-filesystem": "2.4.3",
     "typescript": "5.8.3"
   },
   "scripts": {

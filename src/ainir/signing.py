@@ -33,6 +33,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
+from .winacl import make_private
 from .canonical import canonical_json
 
 SIGNATURE_SCHEME = "ainir.signature.ed25519.v1"
@@ -118,6 +119,7 @@ def generate_signing_key(directory: str | Path, *, overwrite: bool = False) -> d
         os.chmod(private_path, 0o600)
     except OSError:  # pragma: no cover - best effort on filesystems without modes
         pass
+    make_private(private_path)
     public_path.write_bytes(
         key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
     )
@@ -157,6 +159,7 @@ def load_or_create_signing_key(path: str | Path) -> tuple[SigningKey, bool]:
         os.write(fd, key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
     finally:
         os.close(fd)
+    make_private(source)
     public_path = source.with_name(source.stem + ".pub.pem")
     if not public_path.exists():
         public_path.write_bytes(key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))

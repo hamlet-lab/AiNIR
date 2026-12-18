@@ -23,6 +23,7 @@ from pathlib import Path
 import threading
 from typing import Any, Iterable, Mapping
 
+from .winacl import make_private
 from .canonical import canonical_json, sha256_json
 from .contracts import MCP_CALL_RECEIPT_CONTRACT, MCP_CALL_RECEIPT_KIND
 from .mcp_tool_call import (
@@ -31,6 +32,7 @@ from .mcp_tool_call import (
     assess_mcp_tool_call,
     mcp_tool_call_assessment_projection,
 )
+from .filelock import exclusive_lock, read_last_line
 from .signing import SigningKey, sign_digest, verify_signature_block
 
 RECEIPT_LOG_NAME = "mcp_call_receipts.jsonl"
@@ -131,21 +133,18 @@ class MCPCallReceiptLog:
         self.directory.mkdir(parents=True, exist_ok=True)
         try:
             os.chmod(self.directory, 0o700)
+            make_private(self.directory)
         except OSError:  # pragma: no cover - best effort
             pass
         self.path = self.directory / RECEIPT_LOG_NAME
+        self.lock_path = self.directory / (RECEIPT_LOG_NAME + ".lock")
         self.signing_key = signing_key
         self._lock = threading.Lock()
-        self._sequence, self._previous = self._tail()
+        with exclusive_lock(self.lock_path):
+            self._sequence, self._previous = self._tail()
 
     def _tail(self) -> tuple[int, str | None]:
-        if not self.path.exists():
-            return 0, None
-        last: str | None = None
-        with self.path.open("r", encoding="utf-8") as handle:
-            for line in handle:
-                if line.strip():
-                    last = line
+        last = read_last_line(self.path)
         if last is None:
             return 0, None
         try:
@@ -157,7 +156,11 @@ class MCPCallReceiptLog:
         return int(receipt["sequence"]), str(receipt["receipt_sha256"])
 
     def append(self, **fields: Any) -> dict[str, Any]:
-        with self._lock:
+        # Another process (a second proxy on the same receipt directory) may
+        # have appended since we last looked: take the cross-process lock and
+        # continue from the chain's real tail, never from a cached one.
+        with self._lock, exclusive_lock(self.lock_path):
+            self._sequence, self._previous = self._tail()
             receipt = build_mcp_call_receipt(
                 sequence=self._sequence + 1,
                 previous_receipt_sha256=self._previous,
