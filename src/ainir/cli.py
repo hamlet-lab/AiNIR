@@ -349,9 +349,14 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_proxy = mcp_sub.add_parser(
         "proxy",
         help="stdio MCP proxy: put AiNIR preflight and signed receipts in front of an MCP server",
-        description="Run as: ainir mcp proxy --profile <approved profile dir> -- <upstream server command>",
+        description=(
+            "Run as: ainir mcp proxy --config <signed proxy config> (from 'ainir mcp proxy-config create'), "
+            "or, for trying it out without human approval: ainir mcp proxy --profile <approved profile dir> -- <upstream server command>"
+        ),
     )
-    mcp_proxy.add_argument("--profile", required=True, help="approved profile directory (from 'ainir mcp approve') or profile.yaml")
+    mcp_proxy.add_argument("--config", default=None, help="signed proxy configuration; every other setting comes from it, and the proxy refuses to start if it is not signed by a trusted signer")
+    mcp_proxy.add_argument("--trust", default=None, help="trust file listing who may sign configurations (default: ~/.ainir/trusted_config_signers.json)")
+    mcp_proxy.add_argument("--profile", default=None, help="unsigned trial mode: approved profile directory (from 'ainir mcp approve') or profile.yaml")
     mcp_proxy.add_argument("--receipts", default=None, help="receipt directory (default: ~/.ainir/receipts/<profile_id>)")
     mcp_proxy.add_argument("--signing-key", default=None, help="Ed25519 private key; created on first use (default: ~/.ainir/keys/ainir_signing_key.pem)")
     mcp_proxy.add_argument("--workspace-root", default=None, help="directory that workspace-path arguments must resolve inside")
@@ -365,7 +370,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="append",
         default=None,
         metavar="ID=PUBLIC_KEY",
-        help="trust this person's approver public key (from 'ainir mcp approvers init'); review_required calls then wait for their signed approval. Repeatable. Without it those calls are refused.",
+        help=argparse.SUPPRESS,
     )
     mcp_proxy.add_argument("--approvals-dir", default=None, help="approval request store (default: ~/.ainir/approvals)")
     mcp_proxy.add_argument("--approval-wait", type=float, default=50.0, help="seconds to hold a call open while waiting for a person (default: 50; most MCP clients give up at 60)")
@@ -373,11 +378,43 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_proxy.add_argument("--transactions-dir", default=None, help="where file snapshots for transaction-required tools go (default: ~/.ainir/transactions)")
     mcp_proxy.add_argument("--no-transactions", action="store_true", help="never prepare transactions; refuse tools whose contract requires one")
     mcp_proxy.add_argument("upstream", nargs=argparse.REMAINDER, help="-- followed by the upstream MCP server command")
+    mcp_proxy_config = mcp_sub.add_parser("proxy-config", help="create or check a signed MCP proxy configuration")
+    mcp_proxy_config_sub = mcp_proxy_config.add_subparsers(dest="mcp_proxy_config_command", required=True)
+    pc_create = mcp_proxy_config_sub.add_parser(
+        "create",
+        help="write the proxy's settings as one document and sign it with your approver key",
+        description="ainir mcp proxy-config create --out proxy.json --signer alice --profile DIR --approver alice=PUB ... -- <upstream server command>",
+    )
+    pc_create.add_argument("--out", required=True, help="where to write the signed configuration (mode 0600)")
+    pc_create.add_argument("--signer", required=True, help="approver id that signs the configuration")
+    pc_create.add_argument("--signer-key", default=None, help="signer's approver private key (default: ~/.ainir/approvers/<signer>.key.pem)")
+    pc_create.add_argument("--profile", required=True, help="approved profile directory")
+    pc_create.add_argument("--approver", action="append", default=None, metavar="ID=PUBLIC_KEY", help="who may approve review_required calls (repeatable); none means those calls are refused")
+    pc_create.add_argument("--receipts", default=None, help="receipt directory (default: ~/.ainir/receipts/<profile_id>)")
+    pc_create.add_argument("--signing-key", default=None, help="receipt signing key; created if missing (default: ~/.ainir/keys/ainir_signing_key.pem)")
+    pc_create.add_argument("--workspace-root", default=None)
+    pc_create.add_argument("--server-id", default=None)
+    pc_create.add_argument("--server-origin", default=None)
+    pc_create.add_argument("--authorization-audience", default=None)
+    pc_create.add_argument("--actor", default="ainir.proxy.operator")
+    pc_create.add_argument("--refusal-format", choices=["jsonrpc-error", "tool-result"], default="jsonrpc-error")
+    pc_create.add_argument("--approvals-dir", default=None, help="approval request store (default: ~/.ainir/approvals)")
+    pc_create.add_argument("--approval-wait", type=float, default=50.0)
+    pc_create.add_argument("--approval-ttl", type=int, default=600)
+    pc_create.add_argument("--transactions-dir", default=None, help="default: ~/.ainir/transactions")
+    pc_create.add_argument("--no-transactions", action="store_true")
+    pc_create.add_argument("upstream", nargs=argparse.REMAINDER, help="-- followed by the upstream MCP server command")
+    pc_verify = mcp_proxy_config_sub.add_parser("verify", help="run the proxy's start-up checks on a configuration without starting it")
+    pc_verify.add_argument("config")
+    pc_verify.add_argument("--trust", default=None, help="trust file (default: ~/.ainir/trusted_config_signers.json)")
     mcp_approvers = mcp_sub.add_parser("approvers", help="manage the keys people use to approve proxied calls")
     mcp_approvers_sub = mcp_approvers.add_subparsers(dest="mcp_approvers_command", required=True)
     mcp_approvers_init = mcp_approvers_sub.add_parser("init", help="create a passphrase-protected approver key")
     mcp_approvers_init.add_argument("--id", required=True, help="approver id recorded in receipts, e.g. your name or handle")
     mcp_approvers_init.add_argument("--dir", default=None, help="key directory (default: ~/.ainir/approvers)")
+    mcp_approvers_trust = mcp_approvers_sub.add_parser("trust", help="let this approver's key sign proxy configurations")
+    mcp_approvers_trust.add_argument("spec", metavar="ID=PUBLIC_KEY")
+    mcp_approvers_trust.add_argument("--trust-file", default=None, help="default: ~/.ainir/trusted_config_signers.json")
     mcp_approvals = mcp_sub.add_parser("approvals", help="list, inspect, approve or deny calls waiting in the MCP proxy")
     mcp_approvals.add_argument("--approvals-dir", default=None, help="approval request store (default: ~/.ainir/approvals)")
     mcp_approvals_sub = mcp_approvals.add_subparsers(dest="mcp_approvals_command", required=True)
@@ -415,6 +452,7 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="ID=PUBLIC_KEY",
         help="approver keys whose signed approvals may justify forwarded review_required calls",
     )
+    mcp_receipts_verify.add_argument("--require-signed-config", action="store_true", help="fail forwarded calls made without a signed proxy configuration")
     mcp_receipts_verify.add_argument("--json", action="store_true")
     mcp_receipts_replay = mcp_receipts_sub.add_parser("replay", help="re-run every recorded decision against a profile")
     mcp_receipts_replay.add_argument("log")
@@ -738,17 +776,98 @@ def _default_ainir_home() -> Path:
     return Path.home() / ".ainir"
 
 
+_PROXY_FLAG_DEFAULTS = {
+    "profile": None, "receipts": None, "signing_key": None, "workspace_root": None, "server_id": None,
+    "server_origin": None, "authorization_audience": None, "actor": "ainir.proxy.operator",
+    "refusal_format": "jsonrpc-error", "approver": None, "approvals_dir": None, "approval_wait": 50.0,
+    "approval_ttl": 600, "transactions_dir": None, "no_transactions": False,
+}
+
+
+def _announce_policy(policy: Any, signing_key: Any) -> None:
+    print(
+        f"[ainir proxy] profile {policy.profile.profile_id}; receipts {policy.receipts.path}; key {signing_key.key_id}",
+        file=sys.stderr,
+    )
+    if policy.approvals is not None:
+        names = ", ".join(sorted(set(policy.approvals.trusted_approvers.values())))
+        print(
+            f"[ainir proxy] review_required calls wait up to {policy.approvals.wait_seconds:g}s for approval by {names}; "
+            f"approve with 'ainir mcp approvals list' (store {policy.approvals.store.directory})",
+            file=sys.stderr,
+        )
+        report = policy.resume_report
+        if report["resumed"]:
+            print(f"[ainir proxy] resumed {len(report['resumed'])} open approval request(s) from the last run", file=sys.stderr)
+        for item in report["ignored"]:
+            print(f"[ainir proxy] ignored a request in the store (it will not be honoured): {item}", file=sys.stderr)
+    else:
+        print("[ainir proxy] no approvers configured: review_required calls are refused", file=sys.stderr)
+
+
+def _run_mcp_proxy_signed(args: argparse.Namespace) -> int:
+    from .mcp_call_receipts import MCPCallReceiptError
+    from .mcp_proxy import MCPProxyError, StdioMCPProxy, build_proxy_policy_from_config, record_start_refusal
+    from .mcp_proxy_config import MCPProxyConfigError, default_trust_file, load_trusted_proxy_config
+    from .signing import SigningError, load_signing_key
+
+    explicit = [name for name, default in _PROXY_FLAG_DEFAULTS.items() if getattr(args, name) != default]
+    upstream = [part for part in (args.upstream or []) if part != "--"]
+    if explicit or upstream:
+        shown = ", ".join("--" + name.replace("_", "-") for name in explicit) + (" and an upstream command" if upstream else "")
+        print(f"[ainir proxy] cannot start: with --config every setting comes from the signed configuration; remove {shown}", file=sys.stderr)
+        return 2
+    trust_file = Path(args.trust) if args.trust else default_trust_file()
+    signing_key = None
+    try:
+        trusted = load_trusted_proxy_config(args.config, trust_file)
+        signing_key = load_signing_key(str(trusted.config["signing_key_path"]))
+        policy = build_proxy_policy_from_config(trusted, signing_key)
+    except (MCPProxyConfigError, MCPProxyError, MCPCallReceiptError, SigningError, OSError, ValueError) as exc:
+        receipt = record_start_refusal(trust_file, str(exc), config_path=args.config)
+        where = f"; refusal recorded in {trust_file.parent / 'proxy_start_refusals'}" if receipt else ""
+        print(f"[ainir proxy] cannot start: {exc}{where}", file=sys.stderr)
+        return 2
+    print(
+        f"[ainir proxy] signed configuration {trusted.config.get('config_id')} by {trusted.signer_id} ({trusted.signer_key_id})",
+        file=sys.stderr,
+    )
+    _announce_policy(policy, signing_key)
+    try:
+        proxy = StdioMCPProxy(policy, list(trusted.config["upstream_command"]), refusal_format=str(trusted.config["refusal_format"]))
+        return proxy.run()
+    except (MCPProxyError, OSError) as exc:
+        print(f"[ainir proxy] stopped: {exc}", file=sys.stderr)
+        return 2
+
+
 def _run_mcp_proxy(args: argparse.Namespace) -> int:
     from .mcp_call_receipts import MCPCallReceiptError
     from .mcp_proxy import MCPProxyError, StdioMCPProxy, build_proxy_policy, resolve_profile_path
     from .mcp_tool_call import load_mcp_tool_call_profile
     from .signing import SigningError, load_or_create_signing_key
 
+    if args.config:
+        return _run_mcp_proxy_signed(args)
     upstream = list(args.upstream or [])
     if upstream and upstream[0] == "--":
         upstream = upstream[1:]
-    if not upstream:
-        print("usage: ainir mcp proxy --profile <approved profile> -- <upstream MCP server command>", file=sys.stderr)
+    if not args.profile or not upstream:
+        print(
+            "usage: ainir mcp proxy --config <signed proxy config>\n"
+            "   or: ainir mcp proxy --profile <approved profile> -- <upstream MCP server command>   (unsigned trial mode)",
+            file=sys.stderr,
+        )
+        return 2
+    if args.approver:
+        # An approver list on the command line could be rewritten by the very
+        # agent it is meant to hold back (it would name its own key).
+        print(
+            "[ainir proxy] cannot start: approvers can only be named in a signed configuration, "
+            "so that whoever can edit the command line cannot approve their own calls. "
+            "Create one with 'ainir mcp proxy-config create' and start with --config",
+            file=sys.stderr,
+        )
         return 2
     try:
         key_path = Path(args.signing_key) if args.signing_key else _default_ainir_home() / "keys" / "ainir_signing_key.pem"
@@ -768,10 +887,6 @@ def _run_mcp_proxy(args: argparse.Namespace) -> int:
             authorization_audience=args.authorization_audience,
             actor_id=args.actor,
             workspace_root=args.workspace_root,
-            approvers=list(args.approver or []),
-            approvals_dir=Path(args.approvals_dir) if args.approvals_dir else _default_ainir_home() / "approvals",
-            approval_wait=args.approval_wait,
-            approval_ttl=args.approval_ttl,
             transactions_dir=Path(args.transactions_dir) if args.transactions_dir else _default_ainir_home() / "transactions",
             transactions_enabled=not args.no_transactions,
         )
@@ -781,24 +896,99 @@ def _run_mcp_proxy(args: argparse.Namespace) -> int:
     if created:
         print(f"[ainir proxy] created signing key {key_path} ({signing_key.key_id})", file=sys.stderr)
     print(
-        f"[ainir proxy] profile {policy.profile.profile_id}; receipts {policy.receipts.path}; key {signing_key.key_id}",
+        "[ainir proxy] unsigned trial mode: settings come from the command line, which an agent that can edit it could change; "
+        "use a signed configuration (--config) to protect them",
         file=sys.stderr,
     )
-    if policy.approvals is not None:
-        names = ", ".join(sorted(set(policy.approvals.trusted_approvers.values())))
-        print(
-            f"[ainir proxy] review_required calls wait up to {policy.approvals.wait_seconds:g}s for approval by {names}; "
-            f"approve with 'ainir mcp approvals list' (store {policy.approvals.store.directory})",
-            file=sys.stderr,
-        )
-    else:
-        print("[ainir proxy] no --approver given: review_required calls are refused", file=sys.stderr)
+    _announce_policy(policy, signing_key)
     try:
         proxy = StdioMCPProxy(policy, upstream, refusal_format=args.refusal_format)
         return proxy.run()
     except (MCPProxyError, OSError) as exc:
         print(f"[ainir proxy] stopped: {exc}", file=sys.stderr)
         return 2
+
+
+def _run_mcp_proxy_config(args: argparse.Namespace) -> int:
+    import getpass
+
+    from .mcp_approvals import MCPApprovalError, approver_key_paths, load_approver_key
+    from .mcp_proxy_config import (
+        MCPProxyConfigError,
+        build_proxy_config,
+        default_trust_file,
+        load_trusted_proxy_config,
+        sign_proxy_config,
+        write_proxy_config,
+    )
+    from .mcp_tool_call import MCPToolCallError, load_mcp_tool_call_profile
+    from .mcp_proxy import resolve_profile_path
+    from .signing import SigningError, load_or_create_signing_key
+
+    if args.mcp_proxy_config_command == "verify":
+        trust_file = Path(args.trust) if args.trust else default_trust_file()
+        try:
+            trusted = load_trusted_proxy_config(args.config, trust_file)
+        except (MCPProxyConfigError, OSError) as exc:
+            print(f"proxy_config_verify: failed\n[failed] {exc}")
+            return 2
+        print("proxy_config_verify: passed")
+        print(f"config {trusted.config.get('config_id')} signed by {trusted.signer_id} ({trusted.signer_key_id})")
+        print(f"approvers: {', '.join(sorted(trusted.config.get('approvers') or {})) or 'none (review_required calls are refused)'}")
+        return 0
+    upstream = list(args.upstream or [])
+    if upstream and upstream[0] == "--":
+        upstream = upstream[1:]
+    if not upstream:
+        print("proxy-config create needs the upstream server command after --", file=sys.stderr)
+        return 2
+    try:
+        approvers: dict[str, str] = {}
+        for spec in args.approver or []:
+            approver_id, sep, key = str(spec).partition("=")
+            if not sep or not key:
+                raise MCPApprovalError(f"--approver must look like ID=PUBLIC_KEY_FILE (got {spec!r})")
+            approvers[approver_id] = key
+        key_path = Path(args.signing_key) if args.signing_key else _default_ainir_home() / "keys" / "ainir_signing_key.pem"
+        receipt_key, created = load_or_create_signing_key(key_path)
+        if args.receipts:
+            receipts_dir = Path(args.receipts)
+        else:
+            profile_id = load_mcp_tool_call_profile(resolve_profile_path(args.profile)).profile_id or "profile"
+            receipts_dir = _default_ainir_home() / "receipts" / profile_id
+        config = build_proxy_config(
+            profile_dir=args.profile,
+            upstream_command=upstream,
+            receipts_dir=receipts_dir,
+            signing_key=receipt_key,
+            approvers=approvers,
+            approvals_dir=Path(args.approvals_dir) if args.approvals_dir else _default_ainir_home() / "approvals",
+            transactions_dir=Path(args.transactions_dir) if args.transactions_dir else _default_ainir_home() / "transactions",
+            server_id=args.server_id,
+            server_origin=args.server_origin,
+            authorization_audience=args.authorization_audience,
+            actor_id=args.actor,
+            workspace_root=args.workspace_root,
+            refusal_format=args.refusal_format,
+            approval_wait=args.approval_wait,
+            approval_ttl=args.approval_ttl,
+            transactions_enabled=not args.no_transactions,
+        )
+        if config["approvers"] and not 0 <= config["approval_wait"] < config["approval_ttl"]:
+            raise MCPProxyConfigError("--approval-wait must be >= 0 and shorter than --approval-ttl")
+        signer_key_path = Path(args.signer_key) if args.signer_key else approver_key_paths(_default_ainir_home() / "approvers", args.signer)[0]
+        passphrase = getpass.getpass(f"Passphrase for approver {args.signer}: ").encode("utf-8")
+        signer_key = load_approver_key(signer_key_path, passphrase)
+        document = sign_proxy_config(config, approver_id=args.signer, key=signer_key)
+        target = write_proxy_config(args.out, document)
+    except (MCPProxyConfigError, MCPApprovalError, MCPToolCallError, SigningError, OSError, ValueError) as exc:
+        print(f"proxy-config create failed: {exc}", file=sys.stderr)
+        return 2
+    if created:
+        print(f"created receipt signing key {key_path} ({receipt_key.key_id})")
+    print(f"signed configuration {config['config_id']} by {args.signer}: {target}")
+    print(f"start the proxy with: ainir mcp proxy --config {target}")
+    return 0
 
 
 def _run_mcp_receipts(args: argparse.Namespace) -> int:
@@ -817,7 +1007,8 @@ def _run_mcp_receipts(args: argparse.Namespace) -> int:
             except MCPApprovalError as exc:
                 raise SigningError(str(exc)) from exc
             report = verify_mcp_call_receipt_log(
-                args.log, trusted_keys=trusted, require_signature=not args.allow_unsigned, trusted_approvers=approvers
+                args.log, trusted_keys=trusted, require_signature=not args.allow_unsigned, trusted_approvers=approvers,
+                require_signed_config=args.require_signed_config,
             ).as_dict()
             if args.json:
                 print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -863,6 +1054,21 @@ def _run_mcp_approvers(args: argparse.Namespace) -> int:
 
     from .mcp_approvals import MCPApprovalError, generate_approver_key
 
+    if args.mcp_approvers_command == "trust":
+        from .mcp_proxy_config import MCPProxyConfigError, add_trusted_signer, default_trust_file
+        from .signing import SigningError
+
+        approver_id, sep, key = args.spec.partition("=")
+        if not sep or not key:
+            print("approvers trust needs ID=PUBLIC_KEY", file=sys.stderr)
+            return 2
+        try:
+            info = add_trusted_signer(Path(args.trust_file) if args.trust_file else default_trust_file(), approver_id, key)
+        except (MCPProxyConfigError, MCPApprovalError, SigningError, OSError) as exc:
+            print(f"approvers trust failed: {exc}", file=sys.stderr)
+            return 2
+        print(f"{info['approver_id']} ({info['key_id']}) may now sign proxy configurations; trust file {info['trust_file']}")
+        return 0
     directory = Path(args.dir) if args.dir else _default_ainir_home() / "approvers"
     try:
         first = getpass.getpass(f"New passphrase for approver {args.id}: ")
@@ -877,7 +1083,8 @@ def _run_mcp_approvers(args: argparse.Namespace) -> int:
     print(f"approver {info['approver_id']} key {info['key_id']}")
     print(f"private key (keep it away from agents): {info['private_key_path']}")
     print(f"public key: {info['public_key_path']}")
-    print(f"start the proxy with: --approver {info['approver_id']}={info['public_key_path']}")
+    print(f"trust it to sign proxy configurations: ainir mcp approvers trust {info['approver_id']}={info['public_key_path']}")
+    print(f"name it as an approver: ainir mcp proxy-config create ... --approver {info['approver_id']}={info['public_key_path']}")
     return 0
 
 
@@ -1383,6 +1590,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "mcp" and args.mcp_command == "proxy":
         return _run_mcp_proxy(args)
+
+    if args.command == "mcp" and args.mcp_command == "proxy-config":
+        return _run_mcp_proxy_config(args)
 
     if args.command == "mcp" and args.mcp_command == "approvers":
         return _run_mcp_approvers(args)

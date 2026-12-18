@@ -36,6 +36,7 @@ from ainir.mcp_call_receipts import (
     verify_mcp_call_receipt_log,
 )
 from ainir.mcp_proxy import resolve_profile_path
+from ainir.mcp_proxy_config import add_trusted_signer, build_proxy_config, sign_proxy_config, write_proxy_config
 from ainir.mcp_tool_call import load_mcp_tool_call_profile
 from ainir.resources import read_schema_text
 from ainir.signing import load_or_create_signing_key, trusted_key_ids
@@ -50,18 +51,57 @@ def alice(work: Path) -> dict[str, str]:
     return generate_approver_key(work / "approvers", "alice", PASSPHRASE)
 
 
+def _signed_config(
+    approved: Path,
+    work: Path,
+    alice: dict[str, str],
+    *,
+    approval_wait: float = 50.0,
+    approval_ttl: int = 600,
+    approvers: bool = True,
+    name: str = "proxy.json",
+) -> tuple[Path, Path]:
+    """Write a configuration signed by alice and a trust file that trusts her."""
+
+    trust = work / "trust" / "trusted_config_signers.json"
+    add_trusted_signer(trust, "alice", alice["public_key_path"])
+    receipt_key, _ = load_or_create_signing_key(work / "keys" / "proxy.pem")
+    config = build_proxy_config(
+        profile_dir=approved,
+        upstream_command=[sys.executable, str(SERVER), "--notes-dir", str(work / "notes")],
+        receipts_dir=work / "receipts",
+        signing_key=receipt_key,
+        approvers={"alice": alice["public_key_path"]} if approvers else {},
+        approvals_dir=work / "approvals",
+        transactions_dir=work / "transactions",
+        workspace_root=work / "notes",
+        approval_wait=approval_wait,
+        approval_ttl=approval_ttl,
+    )
+    document = sign_proxy_config(config, approver_id="alice", key=load_approver_key(alice["private_key_path"], PASSPHRASE))
+    path = write_proxy_config(work / "config" / name, document)
+    return path, trust
+
+
 def _args(approved: Path, work: Path, alice: dict[str, str] | None, *extra: str) -> list[str]:
-    args = [
-        "mcp", "proxy", "--profile", str(approved),
-        "--receipts", str(work / "receipts"),
-        "--signing-key", str(work / "keys" / "proxy.pem"),
-        "--approvals-dir", str(work / "approvals"),
-        "--transactions-dir", str(work / "transactions"),
-        "--workspace-root", str(work / "notes"),
-    ]
-    if alice is not None:
-        args += ["--approver", f"alice={alice['public_key_path']}"]
-    return [*args, *extra, "--", sys.executable, str(SERVER), "--notes-dir", str(work / "notes")]
+    """Signed-config proxy args when there is an approver, unsigned trial mode otherwise."""
+
+    if alice is None:
+        args = [
+            "mcp", "proxy", "--profile", str(approved),
+            "--receipts", str(work / "receipts"),
+            "--signing-key", str(work / "keys" / "proxy.pem"),
+            "--transactions-dir", str(work / "transactions"),
+            "--workspace-root", str(work / "notes"),
+        ]
+        return [*args, *extra, "--", sys.executable, str(SERVER), "--notes-dir", str(work / "notes")]
+    settings = dict(zip(extra[::2], extra[1::2]))
+    config, trust = _signed_config(
+        approved, work, alice,
+        approval_wait=float(settings.get("--approval-wait", 50.0)),
+        approval_ttl=int(settings.get("--approval-ttl", 600)),
+    )
+    return ["mcp", "proxy", "--config", str(config), "--trust", str(trust)]
 
 
 def _call(session: Session, name: str, arguments: dict[str, Any], *, progress_token: Any = None) -> int:
@@ -274,10 +314,11 @@ def test_without_an_approver_review_required_calls_are_refused(approved: Path, w
     session = Session(_args(approved, work, None), cwd=work)
     session.initialize()
     reply = session.call("notes.delete", {"path": "welcome.md"})
-    assert "--approver" in reply["error"]["message"]
+    assert "signed configuration" in reply["error"]["message"]
     assert "approval" not in reply["error"]["data"]["ainir"]
     _, stderr = session.close()
     assert "review_required calls are refused" in stderr
+    assert "unsigned trial mode" in stderr
     assert not (work / "approvals" / "requests").exists() or not list((work / "approvals" / "requests").iterdir())
 
 
@@ -407,5 +448,6 @@ def test_cli_approvers_and_approvals(work: Path, monkeypatch: pytest.MonkeyPatch
 def test_proxy_refuses_bad_approval_settings(approved: Path, work: Path, alice: dict[str, str]) -> None:
     started = _cli(*_args(approved, work, alice, "--approval-wait", "700"), cwd=work)
     assert started.returncode == 2 and "shorter than --approval-ttl" in started.stderr
-    bad = _cli(*_args(approved, work, None, "--approver", "alice"), cwd=work)
-    assert bad.returncode == 2 and "ID=PUBLIC_KEY" in bad.stderr
+    # Approvers on the command line are refused: whoever can edit it could name their own key.
+    bad = _cli(*_args(approved, work, None, "--approver", f"alice={alice['public_key_path']}"), cwd=work)
+    assert bad.returncode == 2 and "signed configuration" in bad.stderr

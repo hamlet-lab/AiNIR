@@ -62,3 +62,7 @@ These fields are optional, so receipts written before them still verify.
 ## Implementation
 
 Signing uses the PyCA [`cryptography`](https://cryptography.io/) package. Python's standard library has no public-key signatures, and AiNIR does not ship its own cryptography. `cryptography` publishes wheels for every platform AiNIR's CI covers, so installing it needs no compiler.
+
+## Proxy configuration
+
+Receipts written by `ainir mcp proxy` carry `proxy_config`: `mode` (`signed`, `unsigned`, or `refused` for a proxy that refused to start), and for a signed configuration its `config_id`, `config_sha256`, `signed_by` and `signer_key_id`. `ainir mcp receipts verify --require-signed-config` fails any receipt whose mode is not `signed`. A start refusal (`proxy_start_refusals/` next to the trust file) has no assessment, because no call was made; verify accepts that only when every failed check is a `proxy.` check. See [`mcp_proxy.md#the-configuration-is-signed`](mcp_proxy.md#the-configuration-is-signed).

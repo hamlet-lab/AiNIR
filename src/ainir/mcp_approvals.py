@@ -24,10 +24,11 @@ most once (an ``used/`` marker is created atomically before the call is
 forwarded) and expires with its request.
 
 Writing a file into the store gains the agent nothing: the proxy ignores
-requests it did not issue, and a decision without a trusted signature is
-rejected.  What the store does **not** protect against is an agent that can
-rewrite the proxy's own command line or configuration; keep those, and the
-approver's key, where the agent cannot write.
+requests it did not issue (requests carry the proxy's own signature, which is
+also how a restarted proxy resumes the ones it left open), and a decision
+without a trusted signature is rejected.  The proxy's command line and
+configuration are protected separately, by a signed configuration
+(``ainir.mcp_proxy_config``) and by running the proxy as its own OS user.
 """
 from __future__ import annotations
 
@@ -83,7 +84,7 @@ _REQUEST_ID_RE = re.compile(r"^ainir\.mcp\.approval\.[0-9a-f]{20}$")
 _APPROVER_ID_RE = re.compile(r"^[A-Za-z0-9_.:@+\-]{1,120}$")
 _REQUEST_KEYS = frozenset({
     "kind", "version", "request_id", "nonce", "created_at", "expires_at", "call_binding",
-    "call_binding_sha256", "display", "request_sha256",
+    "call_binding_sha256", "display", "request_sha256", "issuer_signature",
 })
 _DECISION_KEYS = frozenset({
     "kind", "version", "request_id", "request_sha256", "call_binding_sha256", "decision",
@@ -148,7 +149,26 @@ def call_binding(
 
 
 def _request_hash(request: Mapping[str, Any]) -> str:
-    return sha256_json({key: value for key, value in request.items() if key != "request_sha256"})
+    return sha256_json({key: value for key, value in request.items() if key not in {"request_sha256", "issuer_signature"}})
+
+
+def sign_approval_request(request: Mapping[str, Any], key: SigningKey) -> dict[str, Any]:
+    """Have the proxy sign a request it issued, so a restarted proxy can tell
+    its own requests from files someone else put in the store."""
+
+    signed = dict(request)
+    signed["issuer_signature"] = sign_digest(key, artifact_kind=APPROVAL_REQUEST_KIND, digest=str(request["request_sha256"]))
+    return signed
+
+
+def request_issued_by(request: Mapping[str, Any], key_id: str) -> tuple[bool, str | None]:
+    result = verify_signature_block(
+        request.get("issuer_signature"), artifact_kind=APPROVAL_REQUEST_KIND,
+        digest=str(request.get("request_sha256")), trusted_keys={key_id},
+    )
+    if result["status"] != "valid":
+        return False, f"not issued by this proxy ({result.get('reason')})"
+    return True, None
 
 
 def build_approval_request(
@@ -540,6 +560,7 @@ class ApprovalGate:
         ttl_seconds: float = DEFAULT_APPROVAL_TTL_SECONDS,
         wait_seconds: float = DEFAULT_APPROVAL_WAIT_SECONDS,
         poll_seconds: float = 0.25,
+        issuer_key: SigningKey | None = None,
     ) -> None:
         if not trusted_approvers:
             raise MCPApprovalError("an approval gate needs at least one trusted approver key")
@@ -548,18 +569,79 @@ class ApprovalGate:
         self.ttl_seconds = float(ttl_seconds)
         self.wait_seconds = float(wait_seconds)
         self.poll_seconds = float(poll_seconds)
+        # With an issuer key, requests are signed by the proxy, which lets a
+        # restarted proxy resume them (see ``resume``).  Without one, only
+        # requests opened by this process are honoured.
+        self.issuer_key = issuer_key
         self._lock = threading.Lock()
-        # Requests issued by *this* proxy process: request_id -> request_sha256.
+        # Requests this proxy issued (or resumed): request_id -> request_sha256.
         self._issued: dict[str, str] = {}
         # Open request per call binding, so an identical retry finds it.
         self._by_binding: dict[str, str] = {}
+        # Approvals used by this process.  Kept in memory as well as on disk,
+        # so deleting a used/ marker cannot replay an approval while it runs.
+        self._consumed: set[str] = set()
 
     def status(self, request_id: str, now: datetime | None = None) -> ApprovalStatus:
         with self._lock:
             expected = self._issued.get(request_id)
+            consumed = request_id in self._consumed
         if expected is None:
             return ApprovalStatus(request_id, "invalid", "this proxy did not issue that request", None, None)
+        if consumed:
+            return ApprovalStatus(request_id, "used", "the approval was already used once", self.store.read_request(request_id), self.store.read_decision(request_id))
         return approval_status(self.store, request_id, trusted_approvers=self.trusted_approvers, now=now, expected_request_sha256=expected)
+
+    def resume(self, now: datetime | None = None) -> dict[str, list[str]]:
+        """Pick up requests a previous run of this proxy left open.
+
+        A request is resumed only when it is intact, signed by this proxy's
+        own issuer key, not yet used and not expired.  Anything else in the
+        store (an unreadable file, an edited request, a request someone else
+        wrote, a used or expired one) is left alone and never honoured: the
+        call behind it simply asks a person again.  That is how a damaged
+        store fails closed.  Returns ``{"resumed": [...], "ignored": [...]}``
+        where ignored entries carry the reason.
+        """
+
+        moment = now or utc_now()
+        resumed: list[str] = []
+        ignored: list[str] = []
+        if self.issuer_key is None:
+            return {"resumed": resumed, "ignored": ignored}
+        latest: dict[str, tuple[datetime, str]] = {}
+        for request_id in self.store.request_ids():
+            request = self.store.read_request(request_id)
+            problems = check_approval_request(request)
+            if problems:
+                ignored.append(f"{request_id}: {'; '.join(problems)}")
+                continue
+            ok, why = request_issued_by(request, self.issuer_key.key_id)
+            if not ok:
+                ignored.append(f"{request_id}: {why}")
+                continue
+            if request.get("request_id") != request_id:
+                ignored.append(f"{request_id}: file name and request id differ")
+                continue
+            if self.store.is_used(request_id):
+                continue
+            created = parse_instant(request.get("created_at"))
+            expires = parse_instant(request.get("expires_at"))
+            if created is None or expires is None or moment >= expires:
+                continue
+            if created > moment + timedelta(minutes=5):
+                ignored.append(f"{request_id}: created in the future")
+                continue
+            with self._lock:
+                self._issued[request_id] = str(request["request_sha256"])
+            resumed.append(request_id)
+            binding_sha = str(request["call_binding_sha256"])
+            if binding_sha not in latest or latest[binding_sha][0] < created:
+                latest[binding_sha] = (created, request_id)
+        with self._lock:
+            for binding_sha, (_, request_id) in latest.items():
+                self._by_binding[binding_sha] = request_id
+        return {"resumed": resumed, "ignored": ignored}
 
     def find_or_open(self, binding: Mapping[str, Any], display: Mapping[str, Any], now: datetime) -> tuple[dict[str, Any], bool]:
         """Return the open request for this call binding, creating one if needed.
@@ -577,6 +659,8 @@ class ApprovalGate:
             if current.status in {"pending", "approved", "denied"} and current.request is not None:
                 return dict(current.request), False
         request = build_approval_request(binding, display, created_at=now, ttl_seconds=self.ttl_seconds)
+        if self.issuer_key is not None:
+            request = sign_approval_request(request, self.issuer_key)
         self.store.write_request(request)
         with self._lock:
             self._issued[request["request_id"]] = request["request_sha256"]
@@ -584,6 +668,10 @@ class ApprovalGate:
         return request, True
 
     def consume(self, request_id: str, payload: Mapping[str, Any]) -> bool:
+        with self._lock:
+            if request_id in self._consumed:
+                return False
+            self._consumed.add(request_id)
         return self.store.mark_used(request_id, payload)
 
 
@@ -610,6 +698,8 @@ __all__ = [
     "load_approver_key",
     "parse_instant",
     "parse_trusted_approvers",
+    "request_issued_by",
+    "sign_approval_request",
     "validate_approver_id",
     "verify_approval_decision",
 ]

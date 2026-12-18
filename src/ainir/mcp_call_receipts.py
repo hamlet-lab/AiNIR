@@ -39,8 +39,9 @@ _RECEIPT_KEYS = frozenset({
     "kind", "version", "receipt_id", "sequence", "issued_at", "decision", "forwarded", "reason",
     "failed_checks", "error", "transport", "proxy_binding", "profile", "request", "envelope",
     "host_context", "assessment", "previous_receipt_sha256", "production_runtime_ready",
-    "receipt_sha256", "signature", "human_review", "proxy_transaction",
+    "receipt_sha256", "signature", "human_review", "proxy_transaction", "proxy_config",
 })
+PROXY_CONFIG_MODES = frozenset({"signed", "unsigned", "refused"})
 HUMAN_REVIEW_STATUSES = frozenset({
     "pending", "approved", "denied", "wait_timed_out", "cancelled", "expired", "used", "invalid",
 })
@@ -78,9 +79,12 @@ def build_mcp_call_receipt(
     issued_at: str | None = None,
     human_review: Mapping[str, Any] | None = None,
     proxy_transaction: Mapping[str, Any] | None = None,
+    proxy_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if decision not in MCP_CALL_DECISIONS:
         raise MCPCallReceiptError(f"unsupported decision {decision!r}")
+    if proxy_config is not None and proxy_config.get("mode") not in PROXY_CONFIG_MODES:
+        raise MCPCallReceiptError(f"unsupported proxy config mode {proxy_config.get('mode')!r}")
     if human_review is not None and human_review.get("status") not in HUMAN_REVIEW_STATUSES:
         raise MCPCallReceiptError(f"unsupported human review status {human_review.get('status')!r}")
     human_approved = human_review is not None and human_review.get("status") == "approved"
@@ -105,6 +109,7 @@ def build_mcp_call_receipt(
         "assessment": None if assessment is None else json.loads(canonical_json(assessment)),
         "human_review": None if human_review is None else json.loads(canonical_json(human_review)),
         "proxy_transaction": None if proxy_transaction is None else json.loads(canonical_json(proxy_transaction)),
+        "proxy_config": None if proxy_config is None else json.loads(canonical_json(proxy_config)),
         "previous_receipt_sha256": previous_receipt_sha256,
         "production_runtime_ready": False,
     }
@@ -260,6 +265,7 @@ def verify_mcp_call_receipt_log(
     trusted_keys: set[str] | None = None,
     require_signature: bool = True,
     trusted_approvers: Mapping[str, str] | None = None,
+    require_signed_config: bool = False,
 ) -> MCPCallReceiptLogReport:
     """Verify every receipt's self-hash, signature, chain link and consistency.
 
@@ -338,8 +344,19 @@ def verify_mcp_call_receipt_log(
                 fail(index, receipt, "assessment.self_hash", {"stored": assessment.get("assessment_sha256"), "computed": recomputed})
             if assessment.get("overall_status") != decision:
                 fail(index, receipt, "assessment.decision", {"assessment": assessment.get("overall_status"), "receipt": decision})
-        elif decision != "invalid":
-            fail(index, receipt, "assessment.present", "only an invalid decision may lack an assessment")
+        elif decision == "invalid":
+            pass
+        elif decision == "refused" and receipt.get("forwarded") is False and receipt.get("failed_checks") and all(
+            str(check).startswith("proxy.") for check in receipt.get("failed_checks") or []
+        ):
+            pass  # refused by the proxy itself (configuration changed or start refused)
+        else:
+            fail(index, receipt, "assessment.present", "only an invalid decision, or a refusal by the proxy itself, may lack an assessment")
+        config = receipt.get("proxy_config")
+        if config is not None and (not isinstance(config, Mapping) or config.get("mode") not in PROXY_CONFIG_MODES):
+            fail(index, receipt, "proxy_config.mode", config.get("mode") if isinstance(config, Mapping) else config)
+        if require_signed_config and receipt.get("forwarded") is True and not (isinstance(config, Mapping) and config.get("mode") == "signed"):
+            fail(index, receipt, "proxy_config.signed", "a call was forwarded without a signed proxy configuration")
         block = receipt.get("signature")
         if block is None:
             unsigned += 1

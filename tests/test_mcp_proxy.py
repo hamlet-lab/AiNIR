@@ -180,8 +180,7 @@ def test_allowed_calls_reach_the_server_and_risky_ones_never_do(approved: Path, 
     snapshot = receipts[-1]["proxy_transaction"]
     assert snapshot["rollback_available"] is True and snapshot["files"] == ["new.md"]
     assert receipts[-1]["host_context"]["transaction"]["rollback_plan_sha256"] == snapshot["rollback_plan_sha256"]
-    assert "delete" not in receipts[2]["reason"] or "--approver" in receipts[2]["reason"]
-    assert "--approver" in receipts[2]["reason"]
+    assert "signed configuration" in receipts[2]["reason"]
     schema = json.loads(read_schema_text("mcp_call_receipt.schema.json"))
     for receipt in receipts:
         jsonschema.validate(receipt, schema)

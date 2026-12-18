@@ -91,13 +91,16 @@ A one-line summary of each decision is written to stderr, which MCP clients usua
 
 ## Human approval
 
-Some tools should run only when a person says so for that call: a delete, a send, a payment. The reviewer marks those `review_required` when approving the profile. Name the people who may approve them when you start the proxy:
+Some tools should run only when a person says so for that call: a delete, a send, a payment. The reviewer marks those `review_required` when approving the profile. Who may approve them is written in a **signed proxy configuration**, not on the command line, so that whoever can edit the command line cannot name their own key:
 
 ```bash
 ainir mcp approvers init --id alice          # once: asks for a passphrase, writes ~/.ainir/approvers/alice.{key,pub}.pem
-ainir mcp proxy --profile /tmp/notes/approved --workspace-root /tmp/notes/files \
+ainir mcp approvers trust alice=$HOME/.ainir/approvers/alice.pub.pem   # once: alice may sign proxy configurations
+ainir mcp proxy-config create --out ~/.ainir/notes-proxy.json --signer alice \
+  --profile /tmp/notes/approved --workspace-root /tmp/notes/files \
   --approver alice=$HOME/.ainir/approvers/alice.pub.pem \
-  -- python examples/mcp_proxy/notes_server.py --notes-dir /tmp/notes/files
+  -- python examples/mcp_proxy/notes_server.py --notes-dir /tmp/notes/files   # asks for alice's passphrase
+ainir mcp proxy --config ~/.ainir/notes-proxy.json
 ```
 
 When the agent calls `notes.delete`, nothing reaches the server. The proxy writes an approval request and holds the call. In another terminal:
@@ -154,9 +157,60 @@ ainir mcp transactions list
 ainir mcp transactions rollback ainir.mcp.transaction.6f3f9de1b7082d3901e7.c5fcfb39 --workspace-root /tmp/notes/files
 ```
 
-### What this does not protect against
+## The configuration is signed
 
-The boundary is the passphrase and the proxy's configuration. An agent that can run shell commands as you can still change the proxy's command line or approvers in your client config, or read a passphrase you typed into a file. Keep approver keys and the client config out of the agent's reach, as you would with any credential.
+With `--config`, everything the proxy does comes from one file signed by an approver key: the upstream command, the profile, the workspace, the approvers, where receipts and approvals go, and which key signs the receipts. Before it starts the server, the proxy checks:
+
+- the signature, against the **trust file** (`~/.ainir/trusted_config_signers.json`, written by `ainir mcp approvers trust`), which lists who may sign configurations;
+- that the configuration is exactly what was signed, down to its hash;
+- that every file of the approved profile still has the hash it had when the configuration was signed, and that no file was added or removed;
+- that the receipt signing key is the one the configuration names;
+- that the trust file, the configuration and the receipt, approval and transaction directories are owned by the user running the proxy and not writable by anyone else.
+
+If any check fails, the proxy does not start the server. It writes a signed refusal receipt to `proxy_start_refusals/` next to the trust file, prints why, and exits `2`. While it runs, it looks again before every call: if the configuration, the trust file or a profile file changes, that call and every later one are refused with `proxy.config_unchanged`, and the server never sees them. To change anything, sign a new configuration and restart.
+
+Each receipt records the configuration it ran under (`proxy_config.mode`, its id, hash and signer). `ainir mcp receipts verify --require-signed-config` fails any log written without one.
+
+`ainir mcp proxy --profile … -- <server>` still works for trying the proxy out. That is **unsigned trial mode**: it prints a warning, its receipts say `mode: unsigned`, and it refuses `--approver`, so `review_required` calls are always refused there.
+
+## Run the proxy as its own user
+
+A signature stops a changed configuration from being used. It does not stop an agent that runs commands as you from deleting the trust file, killing the proxy, or reading your files. The way to close that is the usual one for any guard: run the proxy, its keys and its stores as a user the agent is not.
+
+On Linux:
+
+```bash
+sudo useradd --system --create-home --home-dir /var/lib/ainir-proxy ainir-proxy
+sudo -u ainir-proxy -H ainir mcp approvers init --id alice
+sudo -u ainir-proxy -H ainir mcp approvers trust alice=/var/lib/ainir-proxy/.ainir/approvers/alice.pub.pem
+sudo -u ainir-proxy -H ainir mcp proxy-config create --out /var/lib/ainir-proxy/.ainir/notes-proxy.json \
+  --signer alice --profile /var/lib/ainir-proxy/profiles/notes --workspace-root /srv/notes \
+  --approver alice=/var/lib/ainir-proxy/.ainir/approvers/alice.pub.pem \
+  -- python /opt/notes_server.py --notes-dir /srv/notes
+```
+
+Then let your own user start exactly one command as that user, and nothing else. `/etc/sudoers.d/ainir-proxy` (edit with `visudo`):
+
+```text
+youruser ALL=(ainir-proxy) NOPASSWD: /usr/local/bin/ainir-notes-proxy
+```
+
+`/usr/local/bin/ainir-notes-proxy`, owned by root, mode 0755:
+
+```sh
+#!/bin/sh
+exec /usr/local/bin/ainir mcp proxy --config /var/lib/ainir-proxy/.ainir/notes-proxy.json
+```
+
+In the MCP client's config, the server command becomes `sudo -n -u ainir-proxy -H /usr/local/bin/ainir-notes-proxy`. Approvals are given the same way, from your own terminal: `sudo -u ainir-proxy -H ainir mcp approvals approve <request id> --approver alice` (sudo asks for your password, then AiNIR for alice's passphrase). Keep the workspace (`/srv/notes` above) writable only by `ainir-proxy` if the point is that the agent changes it only through the proxy.
+
+On macOS the same works with a user made in System Settings or `sysadminctl`, and the same sudoers rule. On Windows the ownership checks are skipped; use a separate account and the file permissions Windows gives you.
+
+## What no tool-call gateway can stop
+
+A proxy decides what happens to the calls that go through it. An agent that can also run any shell command, as a user who can reach the files, does not need to go through it: it can delete the file itself. That is true of every MCP gateway, firewall or policy engine, not only this one. AiNIR's guarantee is about the calls it sees, and its receipts say which calls those were.
+
+To close that path, give the agent no raw shell (or one inside a sandbox: a container, a VM, or an OS sandbox with no write access to the workspace and no access to the proxy user's files), and give it the protected resources only through the proxy. The steps above, a separate user plus a sandboxed or absent shell, are what make the approval the only way to the delete.
 
 ## Receipts
 
@@ -175,7 +229,7 @@ ainir mcp receipts replay ~/.ainir/receipts/example.notes.v1 --profile /tmp/note
 
 - **stdio only.** Streamable HTTP is not proxied yet.
 - **Calls, not results.** The proxy decides whether a call may run. It does not inspect what the tool returns.
-- **Approvals live on one machine.** The approval store is a local directory, and a running proxy only honours requests it opened itself. After a restart, open requests are asked again.
+- **Approvals live on one machine.** The approval store is a local directory. Open requests survive a restart: the proxy signs each request with its receipt key and, on start, picks up the ones that are intact, signed by that key, unused and not expired. A damaged or planted request is ignored and never honoured; the same call then opens a new one. A used marker that is damaged still counts as used.
 - **Snapshots are files, not a database transaction.** A rollback restores the files a call named. It cannot undo effects a tool has outside them.
 - **Tested with a test client and the example server.** It has not yet been run against every MCP client; clients that send JSON-RPC batches will see those batches refused.
 - **Not a production runtime.** Receipts keep `production_runtime_ready: false`, like every other AiNIR RC artifact.

@@ -48,6 +48,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import hashlib
 import itertools
 import json
 import os
@@ -71,6 +72,12 @@ from .mcp_approvals import (
     parse_trusted_approvers,
 )
 from .mcp_call_receipts import MCPCallReceiptLog
+from .mcp_proxy_config import (
+    REFUSALS_DIRNAME,
+    ConfigWatch,
+    TrustedProxyConfig,
+    unsigned_config_summary,
+)
 from .mcp_tool_call import (
     LoadedMCPToolCallProfile,
     MCPToolCallError,
@@ -229,6 +236,8 @@ class MCPProxyPolicy:
         clock: Callable[[], datetime] = _utc_now,
         approvals: ApprovalGate | None = None,
         transactions: TransactionStore | None = None,
+        config_summary: Mapping[str, Any] | None = None,
+        config_watch: ConfigWatch | None = None,
     ) -> None:
         report = validate_mcp_tool_call_profile(profile)
         if not report.valid:
@@ -241,6 +250,10 @@ class MCPProxyPolicy:
         self.clock = clock
         self.approvals = approvals
         self.transactions = transactions
+        self.config_summary = dict(config_summary) if config_summary is not None else unsigned_config_summary()
+        self.config_watch = config_watch
+        # Filled by build_proxy_policy: what a restart picked up from the store.
+        self.resume_report: dict[str, list[str]] = {"resumed": [], "ignored": []}
         self.tools = {str(tool.get("name")): tool for tool in profile.data.get("tools", []) or [] if isinstance(tool, Mapping)}
         workspace_hash = None
         if binding.workspace_root is not None:
@@ -410,7 +423,7 @@ class MCPProxyPolicy:
         if blocked is None and needs_consent and self.approvals is None:
             blocked = (
                 "the tool is review_required, so each call needs a person's approval, "
-                "and the proxy was started without an approver (--approver)"
+                "and the proxy was started without approvers (they are named in a signed configuration: --config)"
             )
         return _Route(needs_consent, needs_transaction, plan, blocked)
 
@@ -459,11 +472,40 @@ class MCPProxyPolicy:
             assessment=pre.assessment,
             human_review=human_review,
             proxy_transaction=None if transaction is None else _transaction_summary(transaction),
+            proxy_config=self.config_summary,
         )
         return ProxyDecision(
             pre.decision, forwarded, text, pre.failed, receipt, pre.assessment, pre.error,
             pending_request_id=pending_request_id, human_review=human_review,
         )
+
+    def _config_refusal(self, pre: _Preflight, human_review: Mapping[str, Any] | None = None) -> ProxyDecision | None:
+        """Refuse every call once the signed configuration or a pinned file changed."""
+
+        if self.config_watch is None:
+            return None
+        why = self.config_watch.changed()
+        if why is None:
+            return None
+        label = f"'{pre.tool_name}'" if pre.tool_name else "this call"
+        text = f"{label} refused: the signed proxy configuration no longer holds ({why}); restart the proxy with a newly signed configuration"
+        receipt = self.receipts.append(
+            decision="refused",
+            forwarded=False,
+            reason=text,
+            failed_checks=["proxy.config_unchanged"],
+            error=None,
+            transport=self._transport,
+            proxy_binding=self._proxy_binding,
+            profile=self._profile_summary,
+            request=pre.request_summary,
+            envelope=pre.envelope,
+            host_context=None,
+            assessment=None,
+            human_review=human_review,
+            proxy_config=self.config_summary,
+        )
+        return ProxyDecision("refused", False, text, ("proxy.config_unchanged",), receipt, None, None, human_review=human_review)
 
     def _call_binding(self, envelope: Mapping[str, Any]) -> dict[str, Any]:
         return call_binding(envelope, self._profile_summary, self._proxy_binding)
@@ -512,6 +554,9 @@ class MCPProxyPolicy:
         """Decide a call now.  May return a pending decision (see ``resolve``)."""
 
         pre = self._preflight(request, descriptor, protocol_version)
+        refused = self._config_refusal(pre)
+        if refused is not None:
+            return refused
         if pre.decision == "passed":
             return self._record(pre, forwarded=True)
         route = self._route(pre)
@@ -559,10 +604,14 @@ class MCPProxyPolicy:
 
         assert self.approvals is not None
         status = self.approvals.status(request_id, self.clock())
-        if status.status == "approved":
-            pre = self._preflight(request, descriptor, protocol_version)
-            return self._complete(request, descriptor, protocol_version, pre, status)
         pre = self._preflight(request, descriptor, protocol_version)
+        if self.config_watch is not None and self.config_watch.changed() is not None:
+            approval_request = status.request or {"request_id": request_id}
+            refused = self._config_refusal(pre, self._review("invalid", approval_request, status.decision))
+            assert refused is not None
+            return refused
+        if status.status == "approved":
+            return self._complete(request, descriptor, protocol_version, pre, status)
         label = f"'{pre.tool_name}'"
         approval_request = status.request or {"request_id": request_id}
         if status.status in {"denied", "expired", "used", "invalid"}:
@@ -1061,7 +1110,14 @@ def build_proxy_policy(
     approval_ttl: int = DEFAULT_APPROVAL_TTL_SECONDS,
     transactions_dir: str | Path | None = None,
     transactions_enabled: bool = True,
+    trusted_approvers: Mapping[str, str] | None = None,
+    config_summary: Mapping[str, Any] | None = None,
+    config_watch: ConfigWatch | None = None,
 ) -> MCPProxyPolicy:
+    """Build the policy.  ``approvers`` are ``ID=PUBLIC_KEY`` specs;
+    ``trusted_approvers`` is the already-parsed ``{key_id: approver_id}`` form
+    a signed configuration provides."""
+
     profile_path = resolve_profile_path(profile_source)
     if not profile_path.is_file():
         raise MCPProxyError(f"profile not found: {profile_path}")
@@ -1082,9 +1138,10 @@ def build_proxy_policy(
         raise MCPProxyError(f"workspace root is not a directory: {workspace_root}")
     binding = ProxyBinding(sid, origin, audience, actor_id, workspace_root)
     gate: ApprovalGate | None = None
-    if approvers:
+    if approvers or trusted_approvers:
         try:
-            trusted = parse_trusted_approvers(approvers)
+            trusted = dict(trusted_approvers or {})
+            trusted.update(parse_trusted_approvers(approvers))
         except MCPApprovalError as exc:
             raise MCPProxyError(str(exc)) from exc
         if approval_wait < 0 or approval_ttl <= 0:
@@ -1096,11 +1153,12 @@ def build_proxy_policy(
             trusted,
             ttl_seconds=approval_ttl,
             wait_seconds=approval_wait,
+            issuer_key=signing_key,
         )
     store: TransactionStore | None = None
     if transactions_enabled:
         store = TransactionStore(transactions_dir if transactions_dir is not None else Path.home() / ".ainir" / "transactions")
-    return MCPProxyPolicy(
+    policy = MCPProxyPolicy(
         profile,
         binding,
         MCPCallReceiptLog(receipts_dir, signing_key),
@@ -1108,7 +1166,91 @@ def build_proxy_policy(
         upstream_command=upstream_command,
         approvals=gate,
         transactions=store,
+        config_summary=config_summary,
+        config_watch=config_watch,
     )
+    if gate is not None:
+        try:
+            policy.resume_report = gate.resume()
+        except OSError as exc:
+            # The store cannot even be listed: refuse to start rather than
+            # guess which approvals are still open.
+            raise MCPProxyError(f"cannot read the approval store {gate.store.directory}: {exc}") from exc
+    return policy
+
+
+def build_proxy_policy_from_config(trusted: TrustedProxyConfig, signing_key: SigningKey) -> MCPProxyPolicy:
+    """Build the policy from a configuration that passed every start-up check."""
+
+    config = trusted.config
+    if signing_key.key_id != config.get("signing_key_id"):
+        raise MCPProxyError("the receipt signing key is not the one the configuration pins")
+    return build_proxy_policy(
+        profile_source=str(config["profile_path"]),
+        receipts_dir=str(config["receipts_dir"]),
+        signing_key=signing_key,
+        upstream_command=list(config["upstream_command"]),
+        server_id=config.get("server_id"),
+        server_origin=config.get("server_origin"),
+        authorization_audience=config.get("authorization_audience"),
+        actor_id=str(config.get("actor_id") or "ainir.proxy.operator"),
+        workspace_root=config.get("workspace_root"),
+        approvals_dir=str(config["approvals_dir"]),
+        approval_wait=float(config["approval_wait"]),
+        approval_ttl=int(config["approval_ttl"]),
+        transactions_dir=str(config["transactions_dir"]),
+        transactions_enabled=bool(config["transactions_enabled"]),
+        trusted_approvers=trusted.trusted_approvers(),
+        config_summary=trusted.summary,
+        config_watch=ConfigWatch(trusted),
+    )
+
+
+def record_start_refusal(
+    trust_file: str | Path,
+    reason: str,
+    *,
+    config_path: str | Path | None,
+    failed_checks: Sequence[str] = ("proxy.config_trusted",),
+) -> dict[str, Any] | None:
+    """Write a signed receipt saying the proxy refused to start.
+
+    The refused configuration cannot say where receipts go or which key
+    signs them (it is not trusted), so refusals go next to the trust file,
+    the anchor the person controls, signed by a key kept there for this one
+    purpose.  Returns ``None`` when even that cannot be written.
+    """
+
+    from .signing import load_or_create_signing_key
+
+    directory = Path(trust_file).parent / REFUSALS_DIRNAME
+    config_sha: str | None = None
+    if config_path is not None:
+        try:
+            config_sha = "sha256:" + hashlib.sha256(Path(config_path).read_bytes()).hexdigest()
+        except OSError:
+            config_sha = None
+    try:
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        signing_key, _ = load_or_create_signing_key(directory / "refusal_signing_key.pem")
+        log = MCPCallReceiptLog(directory, signing_key)
+        return log.append(
+            decision="refused",
+            forwarded=False,
+            reason=f"proxy start refused: {reason}",
+            failed_checks=list(failed_checks),
+            error=None,
+            transport={"kind": "stdio", "upstream_command_sha256": None},
+            proxy_binding={"host_id": PROXY_HOST_ID},
+            profile={},
+            request={"event": "proxy_start", "config_path": None if config_path is None else str(config_path), "config_file_sha256": config_sha},
+            envelope=None,
+            host_context=None,
+            assessment=None,
+            proxy_config={"mode": "refused", "config_id": None, "config_sha256": None, "signed_by": None, "signer_key_id": None},
+        )
+    except Exception:  # pragma: no cover - best effort; the refusal itself already happened
+        return None
 
 
 __all__ = [
@@ -1120,5 +1262,7 @@ __all__ = [
     "REFUSAL_FORMATS",
     "StdioMCPProxy",
     "build_proxy_policy",
+    "build_proxy_policy_from_config",
+    "record_start_refusal",
     "refusal_response",
 ]

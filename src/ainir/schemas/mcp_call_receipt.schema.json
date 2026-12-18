@@ -263,6 +263,54 @@
           "type": "string"
         }
       }
+    },
+    "proxy_config": {
+      "description": "How the proxy was configured when it made this decision: 'signed' (started from a configuration signed by a trusted approver), 'unsigned' (command-line flags, trial use) or 'refused' (the proxy refused to start). Null in receipts from older proxies.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "mode",
+        "config_id",
+        "config_sha256",
+        "signed_by",
+        "signer_key_id"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "mode": {
+          "enum": [
+            "signed",
+            "unsigned",
+            "refused"
+          ]
+        },
+        "config_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "config_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signed_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signer_key_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     }
   }
 }

@@ -273,13 +273,16 @@ ainir mcp proxy --profile profiles/notes --workspace-root ~/notes -- python note
 
 ```bash
 ainir mcp approvers init --id alice
-ainir mcp proxy --profile profiles/notes --workspace-root ~/notes \
-  --approver alice=$HOME/.ainir/approvers/alice.pub.pem -- python notes_server.py --notes-dir ~/notes
+ainir mcp approvers trust alice=$HOME/.ainir/approvers/alice.pub.pem
+ainir mcp proxy-config create --out ~/.ainir/notes-proxy.json --signer alice --profile profiles/notes \
+  --workspace-root ~/notes --approver alice=$HOME/.ainir/approvers/alice.pub.pem \
+  -- python notes_server.py --notes-dir ~/notes
+ainir mcp proxy --config ~/.ainir/notes-proxy.json
 ainir mcp approvals list          # in another terminal
 ainir mcp approvals approve <request id> --approver alice
 ```
 
-A `review_required` call (a delete, a send) waits instead of being refused. The approval comes from a separate command, not from the MCP stream the agent controls, and is signed with a passphrase-protected key the proxy was told to trust. It covers exactly that call, once. Files the call changes are snapshotted first, so `ainir mcp transactions rollback` can put them back. Approvals, denials and timeouts all go into the signed receipt log. See [`docs/mcp_proxy.md#human-approval`](docs/mcp_proxy.md#human-approval).
+A `review_required` call (a delete, a send) waits instead of being refused. The approval comes from a separate command, not from the MCP stream the agent controls, and is signed with a passphrase-protected key the proxy was told to trust. It covers exactly that call, once. Files the call changes are snapshotted first, so `ainir mcp transactions rollback` can put them back. Approvals, denials and timeouts all go into the signed receipt log. Who may approve, and everything else the proxy does, comes from a configuration signed by an approver key: a changed or unsigned configuration, or a profile file changed after signing, stops the proxy before the server starts, and a change while it runs refuses every later call. Open requests survive a restart. To keep an agent that has a shell away from the keys and stores, run the proxy as its own OS user; an agent with an unrestricted shell can bypass any tool-call gateway, so give it no raw shell or a sandboxed one. See [`docs/mcp_proxy.md#human-approval`](docs/mcp_proxy.md#human-approval).
 
 AiNIR also includes a host-owned adapter for completed OpenAI Responses `function_call` artifacts. It consumes already-observed JSON and does not call the OpenAI API, execute the function, or submit tool output. See [`examples/openai_function_tool/README.md`](examples/openai_function_tool/README.md) and [`docs/openai_function_tool_host_adapter.md`](docs/openai_function_tool_host_adapter.md).
 

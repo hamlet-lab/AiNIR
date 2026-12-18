@@ -23,7 +23,10 @@ ainir mcp conformance [--profile <profile.yaml>] [--cases <cases.yaml>]
 ainir mcp draft <tools_list.json> --out <dir> --profile-id <id> --server-id <id> --server-origin <origin>
 ainir mcp approve <draft-dir> --reviewer <id> --out <dir> [--decisions <decisions.yaml>] [--exclude <tool>]
 ainir mcp verify-approval <approved-dir> --draft <draft-dir>
-ainir mcp proxy --profile <approved-dir> [--workspace-root <dir>] -- <upstream server command>
+ainir mcp proxy --config <signed proxy config> [--trust <trust file>]
+ainir mcp proxy --profile <approved-dir> [--workspace-root <dir>] -- <upstream server command>   # unsigned trial mode
+ainir mcp proxy-config create|verify ...
+ainir mcp approvers trust <approver-id>=<public-key>
 ainir mcp receipts verify <receipts-dir> [--trusted-key <public-key>] [--trusted-approver <id>=<public-key>]
 ainir mcp receipts replay <receipts-dir> --profile <approved-dir>
 ainir mcp approvers init --id <approver-id>
@@ -108,9 +111,13 @@ ainir mcp proxy --profile <approved-dir> [--receipts <dir>] [--signing-key <key.
   [--approver <id>=<public-key> ...] [--approvals-dir <dir>] [--approval-wait <seconds>] [--approval-ttl <seconds>] \
   [--transactions-dir <dir>] [--no-transactions] -- <upstream server command>
 ainir mcp receipts verify <receipts-dir | mcp_call_receipts.jsonl> [--trusted-key <public-key>] \
-  [--trusted-approver <id>=<public-key>] [--allow-unsigned]
+  [--trusted-approver <id>=<public-key>] [--allow-unsigned] [--require-signed-config]
 ainir mcp receipts replay <receipts-dir | mcp_call_receipts.jsonl> --profile <approved-dir>
 ainir mcp approvers init --id <approver-id> [--dir <dir>]
+ainir mcp approvers trust <approver-id>=<public-key> [--trust-file <file>]
+ainir mcp proxy-config create --out <file> --signer <approver-id> [--signer-key <key.pem>] --profile <approved-dir> \
+  [--approver <id>=<public-key> ...] [--receipts <dir>] [--signing-key <key.pem>] [--workspace-root <dir>] ... -- <upstream server command>
+ainir mcp proxy-config verify <file> [--trust <trust file>]
 ainir mcp approvals [--approvals-dir <dir>] list [--all] [--json]
 ainir mcp approvals [--approvals-dir <dir>] show <request-id> [--json]
 ainir mcp approvals [--approvals-dir <dir>] approve|deny <request-id> --approver <id> [--key <key.pem>] [--note <text>] [--yes]
@@ -118,7 +125,7 @@ ainir mcp transactions [--transactions-dir <dir>] list [--json]
 ainir mcp transactions [--transactions-dir <dir>] rollback <snapshot-id> --workspace-root <dir>
 ```
 
-With `--approver`, `review_required` calls wait for a person's signed approval from `ainir mcp approvals` instead of being refused. Approver keys are always passphrase-protected; `approve` and `deny` show the exact call and ask for the passphrase on the terminal. See [`mcp_proxy.md#human-approval`](mcp_proxy.md#human-approval).
+`--config` runs the proxy from a configuration signed by an approver listed in the trust file; any other flag is refused alongside it. Without `--config` the proxy runs in unsigned trial mode, which refuses `--approver`. With approvers in a signed configuration, `review_required` calls wait for a person's signed approval from `ainir mcp approvals` instead of being refused. Approver keys are always passphrase-protected; `approve` and `deny` show the exact call and ask for the passphrase on the terminal. See [`mcp_proxy.md#human-approval`](mcp_proxy.md#human-approval).
 
 Unlike the preflight commands above, `mcp proxy` does open a transport: it starts the upstream server, speaks MCP over stdio with the client, forwards `tools/call` requests that pass preflight, and refuses the rest. It does not execute tools itself. It exits `2` if it cannot start (draft or invalid profile, broken approval record, damaged receipt log). See [`mcp_proxy.md`](mcp_proxy.md) and [`signed_receipts.md`](signed_receipts.md).
 
