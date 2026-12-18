@@ -24,8 +24,11 @@ ainir mcp draft <tools_list.json> --out <dir> --profile-id <id> --server-id <id>
 ainir mcp approve <draft-dir> --reviewer <id> --out <dir> [--decisions <decisions.yaml>] [--exclude <tool>]
 ainir mcp verify-approval <approved-dir> --draft <draft-dir>
 ainir mcp proxy --profile <approved-dir> [--workspace-root <dir>] -- <upstream server command>
-ainir mcp receipts verify <receipts-dir> [--trusted-key <public-key>]
+ainir mcp receipts verify <receipts-dir> [--trusted-key <public-key>] [--trusted-approver <id>=<public-key>]
 ainir mcp receipts replay <receipts-dir> --profile <approved-dir>
+ainir mcp approvers init --id <approver-id>
+ainir mcp approvals list|show|approve|deny [<request-id>] [--approver <approver-id>]
+ainir mcp transactions list|rollback [<snapshot-id> --workspace-root <dir>]
 ainir openai function-tool normalize <tool.json> <function-call.json> <host-binding.json>
 ainir openai function-tool assess <tool.json> <function-call.json> <host-binding.json> <host-input.json>
 ainir lower <draft> --out-dir <directory>
@@ -101,10 +104,21 @@ These commands do not open a transport or execute a tool. `assess` returns exit 
 ```bash
 ainir mcp proxy --profile <approved-dir> [--receipts <dir>] [--signing-key <key.pem>] \
   [--workspace-root <dir>] [--server-id <id> --server-origin <origin>] \
-  [--refusal-format jsonrpc-error|tool-result] -- <upstream server command>
-ainir mcp receipts verify <receipts-dir | mcp_call_receipts.jsonl> [--trusted-key <public-key>] [--allow-unsigned]
+  [--refusal-format jsonrpc-error|tool-result] \
+  [--approver <id>=<public-key> ...] [--approvals-dir <dir>] [--approval-wait <seconds>] [--approval-ttl <seconds>] \
+  [--transactions-dir <dir>] [--no-transactions] -- <upstream server command>
+ainir mcp receipts verify <receipts-dir | mcp_call_receipts.jsonl> [--trusted-key <public-key>] \
+  [--trusted-approver <id>=<public-key>] [--allow-unsigned]
 ainir mcp receipts replay <receipts-dir | mcp_call_receipts.jsonl> --profile <approved-dir>
+ainir mcp approvers init --id <approver-id> [--dir <dir>]
+ainir mcp approvals [--approvals-dir <dir>] list [--all] [--json]
+ainir mcp approvals [--approvals-dir <dir>] show <request-id> [--json]
+ainir mcp approvals [--approvals-dir <dir>] approve|deny <request-id> --approver <id> [--key <key.pem>] [--note <text>] [--yes]
+ainir mcp transactions [--transactions-dir <dir>] list [--json]
+ainir mcp transactions [--transactions-dir <dir>] rollback <snapshot-id> --workspace-root <dir>
 ```
+
+With `--approver`, `review_required` calls wait for a person's signed approval from `ainir mcp approvals` instead of being refused. Approver keys are always passphrase-protected; `approve` and `deny` show the exact call and ask for the passphrase on the terminal. See [`mcp_proxy.md#human-approval`](mcp_proxy.md#human-approval).
 
 Unlike the preflight commands above, `mcp proxy` does open a transport: it starts the upstream server, speaks MCP over stdio with the client, forwards `tools/call` requests that pass preflight, and refuses the rest. It does not execute tools itself. It exits `2` if it cannot start (draft or invalid profile, broken approval record, damaged receipt log). See [`mcp_proxy.md`](mcp_proxy.md) and [`signed_receipts.md`](signed_receipts.md).
 

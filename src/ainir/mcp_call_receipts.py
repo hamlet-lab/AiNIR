@@ -39,7 +39,10 @@ _RECEIPT_KEYS = frozenset({
     "kind", "version", "receipt_id", "sequence", "issued_at", "decision", "forwarded", "reason",
     "failed_checks", "error", "transport", "proxy_binding", "profile", "request", "envelope",
     "host_context", "assessment", "previous_receipt_sha256", "production_runtime_ready",
-    "receipt_sha256", "signature",
+    "receipt_sha256", "signature", "human_review", "proxy_transaction",
+})
+HUMAN_REVIEW_STATUSES = frozenset({
+    "pending", "approved", "denied", "wait_timed_out", "cancelled", "expired", "used", "invalid",
 })
 
 
@@ -73,11 +76,16 @@ def build_mcp_call_receipt(
     assessment: Mapping[str, Any] | None,
     signing_key: SigningKey | None,
     issued_at: str | None = None,
+    human_review: Mapping[str, Any] | None = None,
+    proxy_transaction: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if decision not in MCP_CALL_DECISIONS:
         raise MCPCallReceiptError(f"unsupported decision {decision!r}")
-    if forwarded and decision != "passed":
-        raise MCPCallReceiptError("only a passed decision may be forwarded")
+    if human_review is not None and human_review.get("status") not in HUMAN_REVIEW_STATUSES:
+        raise MCPCallReceiptError(f"unsupported human review status {human_review.get('status')!r}")
+    human_approved = human_review is not None and human_review.get("status") == "approved"
+    if forwarded and not (decision == "passed" or (decision == "review_required" and human_approved)):
+        raise MCPCallReceiptError("only a passed decision, or a review_required decision a person approved, may be forwarded")
     receipt: dict[str, Any] = {
         "kind": MCP_CALL_RECEIPT_KIND,
         "version": MCP_CALL_RECEIPT_CONTRACT,
@@ -95,6 +103,8 @@ def build_mcp_call_receipt(
         "envelope": None if envelope is None else json.loads(canonical_json(envelope)),
         "host_context": None if host_context is None else json.loads(canonical_json(host_context)),
         "assessment": None if assessment is None else json.loads(canonical_json(assessment)),
+        "human_review": None if human_review is None else json.loads(canonical_json(human_review)),
+        "proxy_transaction": None if proxy_transaction is None else json.loads(canonical_json(proxy_transaction)),
         "previous_receipt_sha256": previous_receipt_sha256,
         "production_runtime_ready": False,
     }
@@ -205,13 +215,57 @@ class MCPCallReceiptLogReport:
         }
 
 
+def _check_human_review(receipt: Mapping[str, Any], trusted_approvers: Mapping[str, str] | None) -> list[tuple[str, Any]]:
+    """Problems with a forwarded call that a person approved."""
+
+    from .mcp_approvals import call_binding, verify_approval_decision
+
+    problems: list[tuple[str, Any]] = []
+    review = receipt.get("human_review")
+    if not isinstance(review, Mapping):
+        return [("human_review.object", "missing")]
+    record = review.get("decision_record")
+    ok, reason = verify_approval_decision(record, trusted_approvers=trusted_approvers)
+    if not ok:
+        problems.append(("human_review.decision_record", reason))
+        return problems
+    assert isinstance(record, Mapping)
+    if record.get("decision") != "approved":
+        problems.append(("human_review.decision", record.get("decision")))
+    for key in ("request_id", "request_sha256", "call_binding_sha256"):
+        if record.get(key) != review.get(key):
+            problems.append((f"human_review.{key}", {"review": review.get(key), "decision_record": record.get(key)}))
+    if record.get("approver_id") != review.get("approver_id"):
+        problems.append(("human_review.approver_id", {"review": review.get("approver_id"), "decision_record": record.get("approver_id")}))
+    envelope = receipt.get("envelope")
+    if isinstance(envelope, Mapping):
+        computed = sha256_json(call_binding(envelope, receipt.get("profile") or {}, receipt.get("proxy_binding") or {}))
+        if computed != review.get("call_binding_sha256"):
+            problems.append(("human_review.call_binding", {"approved": review.get("call_binding_sha256"), "forwarded_call": computed}))
+    else:
+        problems.append(("human_review.envelope", "a forwarded call must carry its envelope"))
+    consent = (receipt.get("host_context") or {}).get("consent") or {}
+    if consent.get("decision") != "approved":
+        problems.append(("human_review.consent", consent.get("decision")))
+    assessment = receipt.get("assessment") or {}
+    failed = [item.get("check") for item in assessment.get("checks", []) if isinstance(item, Mapping) and item.get("status") != "passed"]
+    if failed:
+        problems.append(("human_review.assessment_clean", failed))
+    return problems
+
+
 def verify_mcp_call_receipt_log(
     path: str | Path,
     *,
     trusted_keys: set[str] | None = None,
     require_signature: bool = True,
+    trusted_approvers: Mapping[str, str] | None = None,
 ) -> MCPCallReceiptLogReport:
-    """Verify every receipt's self-hash, signature, chain link and consistency."""
+    """Verify every receipt's self-hash, signature, chain link and consistency.
+
+    ``trusted_approvers`` (``{key_id: approver_id}``) additionally pins who may
+    have approved forwarded ``review_required`` calls.
+    """
 
     source = _resolve_log_path(path)
     receipts = load_mcp_call_receipts(source)
@@ -221,6 +275,7 @@ def verify_mcp_call_receipt_log(
     unsigned = 0
     previous_hash: str | None = None
     previous_sequence: int | None = None
+    used_approvals: set[str] = set()
 
     def fail(index: int, receipt: Any, check: str, detail: Any) -> None:
         receipt_id = receipt.get("receipt_id") if isinstance(receipt, Mapping) else None
@@ -257,8 +312,25 @@ def verify_mcp_call_receipt_log(
         decisions[str(decision)] = decisions.get(str(decision), 0) + 1
         if decision not in MCP_CALL_DECISIONS:
             fail(index, receipt, "receipt.decision", decision)
-        if receipt.get("forwarded") is not (decision == "passed"):
-            fail(index, receipt, "receipt.forwarded", {"decision": decision, "forwarded": receipt.get("forwarded")})
+        review = receipt.get("human_review")
+        human_approved = isinstance(review, Mapping) and review.get("status") == "approved"
+        if review is not None and (not isinstance(review, Mapping) or review.get("status") not in HUMAN_REVIEW_STATUSES):
+            fail(index, receipt, "human_review.status", review.get("status") if isinstance(review, Mapping) else review)
+        may_forward = decision == "passed" or (decision == "review_required" and human_approved)
+        if receipt.get("forwarded") is not may_forward:
+            fail(index, receipt, "receipt.forwarded", {"decision": decision, "forwarded": receipt.get("forwarded"), "human_review": review.get("status") if isinstance(review, Mapping) else None})
+        if receipt.get("forwarded") is True and human_approved:
+            for check, detail in _check_human_review(receipt, trusted_approvers):
+                fail(index, receipt, check, detail)
+            request_id = str(review.get("request_id"))
+            if request_id in used_approvals:
+                fail(index, receipt, "human_review.used_once", request_id)
+            used_approvals.add(request_id)
+        transaction = receipt.get("proxy_transaction")
+        if transaction is not None:
+            context_tx = (receipt.get("host_context") or {}).get("transaction") or {}
+            if not isinstance(transaction, Mapping) or context_tx.get("transaction_id") != transaction.get("transaction_id") or context_tx.get("rollback_plan_sha256") != transaction.get("rollback_plan_sha256"):
+                fail(index, receipt, "proxy_transaction.binding", "transaction does not match the host context")
         assessment = receipt.get("assessment")
         if isinstance(assessment, Mapping):
             recomputed = sha256_json(mcp_tool_call_assessment_projection(assessment))
@@ -349,6 +421,7 @@ def replay_mcp_call_receipts(path: str | Path, profile: LoadedMCPToolCallProfile
 
 
 __all__ = [
+    "HUMAN_REVIEW_STATUSES",
     "MCPCallReceiptError",
     "MCPCallReceiptLog",
     "MCPCallReceiptLogReport",

@@ -120,6 +120,8 @@ def _proxy_args(approved: Path, work: Path, *extra: str, server_extra: tuple[str
         "mcp", "proxy", "--profile", str(approved),
         "--receipts", str(work / "receipts"),
         "--signing-key", str(work / "keys" / "proxy.pem"),
+        "--approvals-dir", str(work / "approvals"),
+        "--transactions-dir", str(work / "transactions"),
     ]
     if workspace:
         args += ["--workspace-root", str(work / "notes")]
@@ -163,16 +165,23 @@ def test_allowed_calls_reach_the_server_and_risky_ones_never_do(approved: Path, 
     unknown = session.call("shell.exec", {"cmd": "rm -rf /"})
     assert unknown["error"]["data"]["ainir"]["decision"] == "invalid"
 
+    # notes.write needs a prepared transaction with a rollback plan: the proxy
+    # snapshots the workspace files the call touches, then forwards it.
     write = session.call("notes.write", {"path": "new.md", "content": "x"})
-    assert "error" in write  # needs a prepared transaction the proxy cannot give
-    assert not (work / "notes" / "new.md").exists()
+    assert write["result"]["isError"] is False, write
+    assert (work / "notes" / "new.md").read_text(encoding="utf-8") == "x"
 
     code, stderr = session.close()
     assert code == 0, stderr
 
     receipts = load_mcp_call_receipts(work / "receipts")
-    assert [r["decision"] for r in receipts] == ["passed", "passed", "refused", "refused", "invalid", "refused"]
-    assert [r["forwarded"] for r in receipts] == [True, True, False, False, False, False]
+    assert [r["decision"] for r in receipts] == ["passed", "passed", "refused", "refused", "invalid", "passed"]
+    assert [r["forwarded"] for r in receipts] == [True, True, False, False, False, True]
+    snapshot = receipts[-1]["proxy_transaction"]
+    assert snapshot["rollback_available"] is True and snapshot["files"] == ["new.md"]
+    assert receipts[-1]["host_context"]["transaction"]["rollback_plan_sha256"] == snapshot["rollback_plan_sha256"]
+    assert "delete" not in receipts[2]["reason"] or "--approver" in receipts[2]["reason"]
+    assert "--approver" in receipts[2]["reason"]
     schema = json.loads(read_schema_text("mcp_call_receipt.schema.json"))
     for receipt in receipts:
         jsonschema.validate(receipt, schema)
@@ -185,6 +194,12 @@ def test_allowed_calls_reach_the_server_and_risky_ones_never_do(approved: Path, 
     replay = replay_mcp_call_receipts(work / "receipts", profile)
     assert replay["overall_status"] == "passed", replay
     assert [item["status"] for item in replay["results"]][-2:] == ["not_replayable", "passed"]
+
+    rolled = _cli("mcp", "transactions", "--transactions-dir", str(work / "transactions"), "rollback",
+                  snapshot["snapshot_id"], "--workspace-root", str(work / "notes"), cwd=work)
+    assert rolled.returncode == 0, rolled.stdout + rolled.stderr
+    assert "removed: new.md" in rolled.stdout
+    assert not (work / "notes" / "new.md").exists()
 
 
 def test_changed_tool_descriptor_is_refused(approved: Path, work: Path) -> None:

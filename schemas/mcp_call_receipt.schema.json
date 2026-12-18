@@ -96,6 +96,118 @@
         "null"
       ]
     },
+    "human_review": {
+      "description": "Present when a review_required call went to a person. Null otherwise. 'approved' receipts carry the approver's signed decision record.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "status",
+        "request_id",
+        "request_sha256",
+        "call_binding_sha256",
+        "expires_at",
+        "approver_id",
+        "decided_at",
+        "decision_record"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "pending",
+            "approved",
+            "denied",
+            "wait_timed_out",
+            "cancelled",
+            "expired",
+            "used",
+            "invalid"
+          ]
+        },
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "call_binding_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expires_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "approver_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decided_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decision_record": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "proxy_transaction": {
+      "description": "Present when the proxy prepared a transaction for the call (a file snapshot with a rollback plan, or a staged record without one). Null otherwise.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "transaction_id",
+        "snapshot_id",
+        "rollback_available",
+        "rollback_plan_sha256",
+        "files"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "transaction_id": {
+          "type": "string"
+        },
+        "snapshot_id": {
+          "type": "string"
+        },
+        "rollback_available": {
+          "type": "boolean"
+        },
+        "rollback_plan_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "previous_receipt_sha256": {
       "type": [
         "string",

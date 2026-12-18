@@ -43,6 +43,14 @@ Each line of the proxy's `mcp_call_receipts.jsonl` (contract `ainir.mcp-call-rec
 
 `ainir mcp receipts verify` fails if any receipt was edited (even with its hashes recomputed), removed from the middle, reordered, or left unsigned. The chain continues across proxy restarts; a log whose last line is damaged makes the proxy refuse to start rather than start a new chain silently.
 
+### Human approvals in the log
+
+When a `review_required` call goes to a person (see [`mcp_proxy.md#human-approval`](mcp_proxy.md#human-approval)), its receipts carry `human_review`: the approval request id and hash, the hash of the call it is bound to, the outcome (`pending`, `approved`, `denied`, `wait_timed_out`, `cancelled`, `expired`, `used` or `invalid`), and for an approval the approver's own signed decision record (`ainir.mcp-approval-decision.v1`). When the proxy prepared a transaction, `proxy_transaction` names the snapshot and its rollback-plan hash, which must match the host context the call was assessed with.
+
+For every forwarded call that was not allowed by the profile alone, `verify` recomputes the call binding from the receipt's own envelope, profile and server binding and checks it against the approved hash, checks the decision record's self-hash and signature, and checks that no approval appears twice. With `--trusted-approver ID=PUBLIC_KEY` it also requires that the signature comes from that person's key. So the proxy's signing key alone cannot produce a forwarded `review_required` call that verifies: that needs an approver's key too.
+
+These fields are optional, so receipts written before them still verify.
+
 ## What a signature proves, and what it does not
 
 - **Integrity, always.** A valid signature means the receipt is exactly what the key's holder signed.
