@@ -406,7 +406,7 @@ def run_distribution_contract_check(work_dir: Path) -> dict[str, Any]:
             "installed_module_cli_outside_checkout",
             help_result.returncode == 0
             and "AiNIR semantic trust and conformance CLI" in help_result.stdout
-            and "{verify,trust,receipt,profile,conformance,mcp,openai,evidence,registry,contracts,lower,demo}" in help_result.stdout
+            and "{verify,trust,receipt,profile,conformance,mcp,openai,evidence,registry,contracts,keys,lower,demo}" in help_result.stdout
             and "phase18-trust-gate-eval" not in help_result.stdout,
             exit_code=help_result.returncode,
             stdout_tail=help_result.stdout[-1000:],

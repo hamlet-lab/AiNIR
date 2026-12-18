@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AiNIR Receipt Signature",
+  "description": "Detached Ed25519 signature over a TrustReceipt's canonical JSON (written next to the receipt as *.sig.json).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "version",
+    "receipt_id",
+    "receipt_kind",
+    "receipt_version",
+    "signed_at",
+    "signature"
+  ],
+  "properties": {
+    "kind": {
+      "const": "AiNIRReceiptSignature"
+    },
+    "version": {
+      "const": "ainir.receipt-signature.v1"
+    },
+    "receipt_id": {
+      "type": "string"
+    },
+    "receipt_kind": {
+      "type": "string"
+    },
+    "receipt_version": {
+      "type": "string"
+    },
+    "signed_at": {
+      "type": "string"
+    },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scheme",
+        "algorithm",
+        "key_id",
+        "public_key",
+        "artifact_kind",
+        "signed_sha256",
+        "signature"
+      ],
+      "properties": {
+        "scheme": {
+          "const": "ainir.signature.ed25519.v1"
+        },
+        "algorithm": {
+          "const": "ed25519"
+        },
+        "key_id": {
+          "type": "string",
+          "pattern": "^ed25519:[0-9a-f]{32}$"
+        },
+        "public_key": {
+          "type": "string"
+        },
+        "artifact_kind": {
+          "type": "string"
+        },
+        "signed_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "signature": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

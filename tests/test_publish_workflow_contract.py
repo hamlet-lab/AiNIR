@@ -67,7 +67,7 @@ def test_publish_workflow_verifies_installed_demo_before_publish() -> None:
 def test_publish_workflow_installs_runtime_dependency_before_contract_check() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
 
-    install = "python -m pip install -c requirements.lock.txt build PyYAML"
+    install = "python -m pip install -c requirements.lock.txt build PyYAML cryptography"
     assert install in text
     assert text.index(install) < text.index("python scripts/check_distribution_contracts.py")
 

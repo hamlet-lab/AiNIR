@@ -25,10 +25,13 @@ from .canonical import (
 from .contract_validation import validate_trust_receipt
 from .contracts import (
     LEGACY_TRUST_RECEIPT_VERSION,
+    RECEIPT_SIGNATURE_CONTRACT,
+    RECEIPT_SIGNATURE_KIND,
     TRUST_RECEIPT_CONTRACT,
     TRUST_RECEIPT_REPLAY_REPORT_CONTRACT,
     TRUST_RECEIPT_REPLAY_REPORT_KIND,
 )
+from .signing import SigningKey, sign_digest, verify_signature_block
 
 
 # Backwards-compatible private aliases retained for one RC cycle. New callers
@@ -206,9 +209,10 @@ class IssuedTrustReceipt:
     receipt_path: str
     decision_path: str
     manifest_path: str
+    signature_path: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "overall_status": "issued",
             "receipt_id": self.receipt.get("receipt_id"),
             "trust_status": self.decision.get("status"),
@@ -219,6 +223,9 @@ class IssuedTrustReceipt:
             "decision_path": self.decision_path,
             "manifest_path": self.manifest_path,
         }
+        if self.signature_path is not None:
+            result["signature_path"] = self.signature_path
+        return result
 
 
 @dataclass(frozen=True)
@@ -253,19 +260,126 @@ class ReceiptArtifactValidationReport:
     receipt_version: str | None
     checks: tuple[dict[str, Any], ...] = field(default_factory=tuple)
     receipt: Mapping[str, Any] = field(default_factory=dict)
+    signature: Mapping[str, Any] = field(default_factory=lambda: {"status": "unsigned"})
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "overall_status": self.overall_status,
             "receipt_id": self.receipt_id,
             "receipt_version": self.receipt_version,
+            "signature": dict(self.signature),
             "checks": [dict(check) for check in self.checks],
             "receipt": dict(self.receipt),
         }
 
 
-def verify_trust_receipt_artifact(path: str | Path) -> ReceiptArtifactValidationReport:
-    """Validate receipt JSON, contract fields, and its stable self-hash.
+def receipt_signature_path(receipt_path: str | Path) -> Path:
+    """Return the detached-signature sidecar path for a receipt file.
+
+    ``x.receipt.json`` is signed by ``x.receipt.sig.json``.  The signature is
+    detached so that the receipt bytes, its stable projection hash and every
+    manifest hash stay exactly what they were before signing existed.
+    """
+
+    path = Path(receipt_path)
+    name = path.name[: -len(".json")] if path.name.endswith(".json") else path.name
+    return path.with_name(name + ".sig.json")
+
+
+def sign_trust_receipt(receipt: Mapping[str, Any], key: SigningKey) -> dict[str, Any]:
+    """Build a detached signature artifact over the receipt's canonical JSON."""
+
+    return {
+        "kind": RECEIPT_SIGNATURE_KIND,
+        "version": RECEIPT_SIGNATURE_CONTRACT,
+        "receipt_id": receipt.get("receipt_id"),
+        "receipt_kind": receipt.get("receipt_kind"),
+        "receipt_version": receipt.get("version"),
+        "signed_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "signature": sign_digest(key, artifact_kind=str(receipt.get("receipt_kind")), digest=_sha256_json(receipt)),
+    }
+
+
+def sign_trust_receipt_file(receipt_path: str | Path, key: SigningKey) -> Path:
+    """Sign an existing receipt file in place by writing its sidecar."""
+
+    artifact = _read_json_artifact(receipt_path, artifact_name="receipt")
+    if not artifact.get("ok"):
+        raise ValueError(f"cannot sign receipt {receipt_path}: {artifact.get('reason')}")
+    target = receipt_signature_path(receipt_path)
+    target.write_text(json.dumps(sign_trust_receipt(artifact["value"], key), indent=2) + "\n", encoding="utf-8")
+    return target
+
+
+_SIGNATURE_ARTIFACT_KEYS = frozenset({"kind", "version", "receipt_id", "receipt_kind", "receipt_version", "signed_at", "signature"})
+
+
+def verify_trust_receipt_signature(
+    receipt_path: str | Path,
+    receipt: Mapping[str, Any],
+    *,
+    trusted_keys: set[str] | None = None,
+    require_signature: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return ``(signature_summary, check)`` for a receipt and its sidecar."""
+
+    sidecar = receipt_signature_path(receipt_path)
+    must_be_signed = require_signature or trusted_keys is not None
+    if not sidecar.exists():
+        summary = {"status": "unsigned", "signature_path": None, "key_id": None, "key_trusted": None}
+        check = {
+            "check": "receipt_signature",
+            "status": "failed" if must_be_signed else "passed",
+            "expected": "valid signature" if must_be_signed else "signature optional (unsigned receipts stay verifiable)",
+            "actual": "unsigned: integrity rests on the self-hash only, which anyone who edits the receipt can recompute",
+        }
+        return summary, check
+    artifact = _read_json_artifact(sidecar, artifact_name="receipt signature")
+    reason: str | None = None
+    result: dict[str, Any] = {"status": "invalid", "key_id": None, "key_trusted": None}
+    if not artifact.get("ok"):
+        reason = f"signature file unreadable: {artifact.get('reason')}"
+    else:
+        sig = artifact["value"]
+        unknown = sorted(set(sig) - _SIGNATURE_ARTIFACT_KEYS)
+        if unknown:
+            reason = f"unknown signature artifact fields {unknown}"
+        elif sig.get("kind") != RECEIPT_SIGNATURE_KIND or sig.get("version") != RECEIPT_SIGNATURE_CONTRACT:
+            reason = "unsupported signature artifact"
+        elif sig.get("receipt_id") != receipt.get("receipt_id"):
+            reason = "signature belongs to another receipt"
+        else:
+            result = verify_signature_block(
+                sig.get("signature"),
+                artifact_kind=str(receipt.get("receipt_kind")),
+                digest=_sha256_json(receipt),
+                trusted_keys=trusted_keys,
+            )
+            reason = result.get("reason")
+    status = "valid" if result.get("status") == "valid" and reason is None else "invalid"
+    summary = {"status": status, "signature_path": str(sidecar), "key_id": result.get("key_id"), "key_trusted": result.get("key_trusted")}
+    check = {
+        "check": "receipt_signature",
+        "status": "passed" if status == "valid" else "failed",
+        "expected": "valid Ed25519 signature over the receipt's canonical JSON" + (" by a trusted key" if trusted_keys is not None else ""),
+        "actual": "valid" if status == "valid" else reason,
+        "key_id": result.get("key_id"),
+        "key_trusted": result.get("key_trusted"),
+    }
+    return summary, check
+
+
+def verify_trust_receipt_artifact(
+    path: str | Path,
+    *,
+    trusted_keys: set[str] | None = None,
+    require_signature: bool = False,
+) -> ReceiptArtifactValidationReport:
+    """Validate receipt JSON, contract fields, its stable self-hash and signature.
+
+    A detached ``*.sig.json`` signature is checked when present.  Unsigned
+    receipts still verify (reported as ``signature.status == "unsigned"``)
+    unless ``require_signature`` or ``trusted_keys`` is given.
 
     This does not re-evaluate the draft or current registry. Use
     :func:`replay_trust_receipt` when fresh semantic replay is required.
@@ -308,6 +422,10 @@ def verify_trust_receipt_artifact(path: str | Path) -> ReceiptArtifactValidation
         "expected": stored,
         "actual": computed,
     })
+    signature, signature_check = verify_trust_receipt_signature(
+        path, receipt, trusted_keys=trusted_keys, require_signature=require_signature
+    )
+    checks.append(signature_check)
     overall = "passed" if all(check.get("status") == "passed" for check in checks) else "failed"
     return ReceiptArtifactValidationReport(
         overall,
@@ -315,6 +433,7 @@ def verify_trust_receipt_artifact(path: str | Path) -> ReceiptArtifactValidation
         receipt.get("version") if isinstance(receipt.get("version"), str) else None,
         tuple(checks),
         receipt,
+        signature,
     )
 
 
@@ -324,11 +443,14 @@ def issue_trust_receipt(
     context: TrustedExecutionContext | None = None,
     *,
     contract_version: str = LEGACY_TRUST_RECEIPT_VERSION,
+    signing_key: SigningKey | None = None,
 ) -> IssuedTrustReceipt:
     """Run the Trust Gate and persist its decision plus receipt.
 
-    A receipt is not a substitute for replay. It is a signed-by-structure local
-    artifact: future replay must recompute hashes and the Trust Gate decision.
+    A receipt is not a substitute for replay: future replay must recompute
+    hashes and the Trust Gate decision. With ``signing_key`` the receipt also
+    gets a detached Ed25519 signature (``*.receipt.sig.json``) so an edited or
+    forged receipt fails :func:`verify_trust_receipt_artifact`.
     """
     context = context or TrustedExecutionContext.public_demo()
     draft = load_draft(draft_path)
@@ -377,12 +499,14 @@ def issue_trust_receipt(
         "decision_path": str(decision_path),
     }
     _write_manifest_with_active_record(manifest_path, receipt_record)
+    signature_path = sign_trust_receipt_file(receipt_path, signing_key) if signing_key is not None else None
     return IssuedTrustReceipt(
         decision=decision,
         receipt=receipt,
         receipt_path=str(receipt_path),
         decision_path=str(decision_path),
         manifest_path=str(manifest_path),
+        signature_path=str(signature_path) if signature_path is not None else None,
     )
 
 
