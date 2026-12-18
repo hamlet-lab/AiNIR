@@ -58,7 +58,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, BinaryIO, Callable, Mapping, Sequence, TextIO
+from typing import Any, BinaryIO, Callable, Mapping, Protocol, Sequence, TextIO, Union
 
 from .canonical import sha256_json
 from .mcp_approvals import (
@@ -93,6 +93,7 @@ from .mcp_transactions import (
     TransactionStore,
     plan_transaction,
 )
+from .mcp_wire import MODERN_PROTOCOL_VERSIONS, envelope_meta, request_protocol_version
 from .signing import SigningKey
 
 PROXY_HOST_ID = "ainir.mcp-proxy"
@@ -101,7 +102,10 @@ REFUSAL_ERROR_CODE = -32001
 REFUSAL_FORMATS = ("jsonrpc-error", "tool-result")
 CONSENT_WINDOW_SECONDS = 60
 PROGRESS_INTERVAL_SECONDS = 10.0
-_INTERNAL_ID_PREFIX = "ainir-proxy-"
+_UPSTREAM_ID_PREFIX = "ainir-"
+
+Transport = Union[str, Mapping[str, Any], None]
+"""A session's protocol version (stdio) or an HTTP front end's observations."""
 
 _CHECK_EXPLANATIONS: tuple[tuple[str, str], ...] = (
     ("profile.tool_known", "the tool is not in the approved profile"),
@@ -238,6 +242,7 @@ class MCPProxyPolicy:
         transactions: TransactionStore | None = None,
         config_summary: Mapping[str, Any] | None = None,
         config_watch: ConfigWatch | None = None,
+        transport_summary: Mapping[str, Any] | None = None,
     ) -> None:
         report = validate_mcp_tool_call_profile(profile)
         if not report.valid:
@@ -258,7 +263,11 @@ class MCPProxyPolicy:
         workspace_hash = None
         if binding.workspace_root is not None:
             workspace_hash = sha256_json(os.path.realpath(binding.workspace_root))
-        self._transport = {"kind": "stdio", "upstream_command_sha256": sha256_json(list(upstream_command))}
+        self._transport = (
+            dict(transport_summary)
+            if transport_summary is not None
+            else {"kind": "stdio", "upstream_command_sha256": sha256_json(list(upstream_command))}
+        )
         consent_basis = "approved_profile_allow_decisions"
         if approvals is not None:
             consent_basis += "+signed_human_approval"
@@ -351,18 +360,12 @@ class MCPProxyPolicy:
         self,
         request: Mapping[str, Any],
         descriptor: Mapping[str, Any] | None,
-        protocol_version: str | None,
+        protocol_version: Transport,
         *,
         human_consent: bool = False,
         transaction: Mapping[str, Any] | None = None,
     ) -> _Preflight:
-        params = request.get("params") if isinstance(request.get("params"), Mapping) else {}
-        tool_name = params.get("name") if isinstance(params.get("name"), str) else None
-        request_summary = {
-            "jsonrpc_id": request.get("id") if isinstance(request.get("id"), (str, int)) and not isinstance(request.get("id"), bool) else None,
-            "tool_name": tool_name,
-            "request_sha256": sha256_json(request),
-        }
+        tool_name, request_summary = self._request_summary(request)
         envelope: dict[str, Any] | None = None
         context: dict[str, Any] | None = None
         assessment: dict[str, Any] | None = None
@@ -371,13 +374,7 @@ class MCPProxyPolicy:
         try:
             if descriptor is None:
                 raise MCPToolCallError("the upstream server does not advertise this tool in tools/list")
-            transport = {
-                "protocol_version": protocol_version or "unknown",
-                # stdio has no HTTP header layer: the observed method and name
-                # are the JSON-RPC message's own.
-                "method_header": "tools/call" if protocol_version == "2026-07-28" else None,
-                "name_header": tool_name if protocol_version == "2026-07-28" else None,
-            }
+            transport = transport_observations(request, protocol_version)
             envelope = build_mcp_tool_call_envelope(self.profile, descriptor, request, transport)
             context = self._host_context(envelope, now, human_consent=human_consent, transaction=transaction)
             assessment = assess_mcp_tool_call(self.profile, envelope, context)
@@ -391,6 +388,29 @@ class MCPProxyPolicy:
         else:
             decision, failed = "invalid", ()
         return _Preflight(tool_name, request_summary, envelope, context, assessment, error, decision, failed)
+
+    @staticmethod
+    def _request_summary(request: Mapping[str, Any]) -> tuple[str | None, dict[str, Any]]:
+        params = request.get("params") if isinstance(request.get("params"), Mapping) else {}
+        tool_name = params.get("name") if isinstance(params.get("name"), str) else None
+        return tool_name, {
+            "jsonrpc_id": request.get("id") if isinstance(request.get("id"), (str, int)) and not isinstance(request.get("id"), bool) else None,
+            "tool_name": tool_name,
+            "request_sha256": sha256_json(request),
+        }
+
+    def refuse_unassessed(self, request: Mapping[str, Any], why: str, failed_check: str) -> ProxyDecision:
+        """Refuse a call the transport already shows to be malformed, with a receipt.
+
+        Used when, for example, an HTTP request's routing headers disagree
+        with its body: the call is never assessed, but the refusal is still
+        recorded like every other decision.
+        """
+
+        tool_name, request_summary = self._request_summary(request)
+        pre = _Preflight(tool_name, request_summary, None, None, None, why, "invalid", (failed_check,))
+        label = f"'{tool_name}'" if tool_name else "this call"
+        return self._record(pre, forwarded=False, reason=f"{label} refused: {why}")
 
     def _route(self, pre: _Preflight) -> _Route | None:
         """Return how the call could still pass, or None when it cannot."""
@@ -550,7 +570,7 @@ class MCPProxyPolicy:
 
     # -- decision ----------------------------------------------------------
 
-    def decide(self, request: Mapping[str, Any], descriptor: Mapping[str, Any] | None, protocol_version: str | None) -> ProxyDecision:
+    def decide(self, request: Mapping[str, Any], descriptor: Mapping[str, Any] | None, protocol_version: Transport) -> ProxyDecision:
         """Decide a call now.  May return a pending decision (see ``resolve``)."""
 
         pre = self._preflight(request, descriptor, protocol_version)
@@ -592,7 +612,7 @@ class MCPProxyPolicy:
         self,
         request: Mapping[str, Any],
         descriptor: Mapping[str, Any] | None,
-        protocol_version: str | None,
+        protocol_version: Transport,
         request_id: str,
         wait_outcome: str,
     ) -> ProxyDecision:
@@ -633,7 +653,7 @@ class MCPProxyPolicy:
         self,
         request: Mapping[str, Any],
         descriptor: Mapping[str, Any] | None,
-        protocol_version: str | None,
+        protocol_version: Transport,
         initial: _Preflight,
         approval: ApprovalStatus | None = None,
     ) -> ProxyDecision:
@@ -693,6 +713,35 @@ class MCPProxyPolicy:
         return self._record(final, forwarded=True, reason=reason, human_review=review, transaction=transaction)
 
 
+def transport_observations(request: Mapping[str, Any], transport: Transport) -> dict[str, Any]:
+    """What the transport says about a ``tools/call``, for the envelope.
+
+    ``transport`` is either the observations an HTTP front end made (the
+    request's real ``MCP-Protocol-Version``, ``Mcp-Method`` and ``Mcp-Name``
+    headers) or, for stdio, the protocol version the session negotiated.  A
+    request that names its own protocol version in ``params._meta`` (the
+    stateless 2026-07-28 revision, which has no handshake) is assessed under
+    that version.  stdio has no header layer, so there the observed method and
+    name are the JSON-RPC message's own.
+    """
+
+    if isinstance(transport, Mapping):
+        return {
+            "protocol_version": transport.get("protocol_version") or "unknown",
+            "method_header": transport.get("method_header"),
+            "name_header": transport.get("name_header"),
+        }
+    version = request_protocol_version(request) or transport
+    params = request.get("params") if isinstance(request.get("params"), Mapping) else {}
+    tool_name = params.get("name") if isinstance(params.get("name"), str) else None
+    modern = version in MODERN_PROTOCOL_VERSIONS
+    return {
+        "protocol_version": version or "unknown",
+        "method_header": "tools/call" if modern else None,
+        "name_header": tool_name if modern else None,
+    }
+
+
 def _label(decision: ProxyDecision) -> str:
     """One word for the stderr log: what happened to the call."""
 
@@ -745,50 +794,137 @@ class _ToolCache:
     fresh: bool = False
 
 
-class StdioMCPProxy:
-    """Relay newline-delimited JSON-RPC between a client and an upstream process."""
+class ClientChannel(Protocol):
+    """Where messages for one client go (stdio pipe, an HTTP session or one HTTP request)."""
+
+    protocol_version: str | None
+
+    def send(self, message: Mapping[str, Any]) -> None: ...
+
+
+class Upstream(Protocol):
+    """The real MCP server, over whatever transport reaches it."""
+
+    def start(self, deliver: Callable[[bytes], None], closed: Callable[[str], None]) -> None: ...
+
+    def send(self, message: Mapping[str, Any], descriptor: Mapping[str, Any] | None = None) -> None: ...
+
+    def close(self) -> int | None: ...
+
+
+@dataclass
+class _Forwarded:
+    channel: ClientChannel
+    client_id: Any
+    method: str
+    progress_token: Any = None
+    upstream_progress_token: str | None = None
+    first_page: bool | None = None
+
+
+class StdioUpstream:
+    """An upstream MCP server the proxy launches and talks to over stdio."""
+
+    def __init__(self, command: Sequence[str], *, env: Mapping[str, str] | None = None) -> None:
+        if not command:
+            raise MCPProxyError("an upstream command is required after --")
+        self.command = list(command)
+        self.env = dict(env) if env is not None else None
+        self.proc: subprocess.Popen[bytes] | None = None
+        self._lock = threading.Lock()
+        self._reader: threading.Thread | None = None
+
+    def start(self, deliver: Callable[[bytes], None], closed: Callable[[str], None]) -> None:
+        self.proc = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None, env=self.env)
+        stdout = self.proc.stdout
+        assert stdout is not None
+
+        def pump() -> None:
+            try:
+                for raw in iter(stdout.readline, b""):
+                    if raw.strip():
+                        deliver(raw.strip())
+            except (OSError, ValueError):
+                pass
+            finally:
+                closed("the upstream server's output closed")
+
+        self._reader = threading.Thread(target=pump, daemon=True, name="ainir-upstream-stdio")
+        self._reader.start()
+
+    def send(self, message: Mapping[str, Any], descriptor: Mapping[str, Any] | None = None) -> None:
+        assert self.proc is not None and self.proc.stdin is not None
+        data = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        with self._lock:
+            self.proc.stdin.write(data + b"\n")
+            self.proc.stdin.flush()
+
+    def close(self) -> int | None:
+        if self.proc is None:
+            return None
+        try:
+            if self.proc.stdin is not None:
+                self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            code = self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.terminate()
+            try:
+                code = self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                code = self.proc.wait()
+        if self._reader is not None:
+            self._reader.join(timeout=2)
+        return code
+
+
+class ProxyRelay:
+    """The proxy's core: every message between clients and one upstream server.
+
+    Transport-independent.  Clients arrive through channels (one stdio pipe,
+    or HTTP sessions and requests); the upstream is reached through an
+    :class:`Upstream`.  Every request the proxy forwards gets a fresh id on
+    the upstream side, so several clients can share one upstream and nothing
+    a client sends can be mistaken for the proxy's own requests.  Ids (and
+    progress tokens) are mapped back before a message reaches its client, so
+    the policy and the receipts always see the client's own request.
+    """
 
     def __init__(
         self,
         policy: MCPProxyPolicy,
-        upstream_command: Sequence[str],
+        upstream: Upstream,
         *,
-        client_in: BinaryIO | None = None,
-        client_out: BinaryIO | None = None,
+        default_channel: ClientChannel | None = None,
         log: TextIO | None = None,
         refusal_format: str = "jsonrpc-error",
         tools_list_timeout: float = 15.0,
-        upstream_env: Mapping[str, str] | None = None,
     ) -> None:
-        if not upstream_command:
-            raise MCPProxyError("an upstream command is required after --")
         if refusal_format not in REFUSAL_FORMATS:
             raise MCPProxyError(f"refusal format must be one of {REFUSAL_FORMATS}")
         self.policy = policy
-        self.upstream_command = list(upstream_command)
-        self.client_in = client_in if client_in is not None else sys.stdin.buffer
-        self.client_out = client_out if client_out is not None else sys.stdout.buffer
+        self.upstream = upstream
+        self.default_channel = default_channel
         self.log = log if log is not None else sys.stderr
         self.refusal_format = refusal_format
         self.tools_list_timeout = tools_list_timeout
-        self.upstream_env = dict(upstream_env) if upstream_env is not None else None
-        self._client_lock = threading.Lock()
-        self._upstream_lock = threading.Lock()
-        self._state_lock = threading.Lock()
-        self._done = threading.Event()
+        self.closed = threading.Event()
+        self.closed_reason: str | None = None
+        self._lock = threading.Lock()
         self._ids = itertools.count(1)
+        self._forwarded: dict[str, _Forwarded] = {}
+        self._by_client: dict[tuple[int, Any], str] = {}
+        self._progress: dict[str, str] = {}
         self._internal: dict[str, "queue.Queue[dict[str, Any]]"] = {}
-        self._pending_initialize: set[Any] = set()
-        self._pending_tools_list: dict[Any, bool] = {}
+        self._waiting: dict[tuple[int, Any], threading.Event] = {}
         self._cache = _ToolCache()
-        self._protocol_version: str | None = None
-        self.proc: subprocess.Popen[bytes] | None = None
-        # tools/call requests waiting for a person, keyed by client request id.
-        self._waiting: dict[Any, threading.Event] = {}
 
     # -- plumbing ------------------------------------------------------------
 
-    def _note(self, text: str) -> None:
+    def note(self, text: str) -> None:
         try:
             print(f"[ainir proxy] {text}", file=self.log, flush=True)
         except (OSError, ValueError):  # pragma: no cover - log closed
@@ -798,18 +934,79 @@ class StdioMCPProxy:
     def _key(value: Any) -> Any:
         return json.dumps(value, sort_keys=True)
 
-    def _send_client(self, message: Mapping[str, Any] | bytes) -> None:
-        data = message if isinstance(message, bytes) else json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        with self._client_lock:
-            self.client_out.write(data.rstrip(b"\r\n") + b"\n")
-            self.client_out.flush()
+    @staticmethod
+    def _scope(channel: ClientChannel) -> int:
+        # Requests from one client may arrive on different channels (one HTTP
+        # POST each); the channel's scope says which client they belong to.
+        return id(getattr(channel, "scope", channel))
 
-    def _send_upstream(self, message: Mapping[str, Any] | bytes) -> None:
-        assert self.proc is not None and self.proc.stdin is not None
-        data = message if isinstance(message, bytes) else json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        with self._upstream_lock:
-            self.proc.stdin.write(data.rstrip(b"\r\n") + b"\n")
-            self.proc.stdin.flush()
+    def _ckey(self, channel: ClientChannel, client_id: Any) -> tuple[int, Any]:
+        return (self._scope(channel), self._key(client_id))
+
+    def start(self) -> None:
+        self.upstream.start(self.upstream_message, self._upstream_closed)
+
+    def close(self) -> int | None:
+        self.closed.set()
+        return self.upstream.close()
+
+    def _upstream_closed(self, reason: str) -> None:
+        self.closed_reason = reason
+        with self._lock:
+            pending = list(self._forwarded.items())
+            self._forwarded.clear()
+            self._by_client.clear()
+            internal = list(self._internal.values())
+        for _upstream_id, record in pending:
+            try:
+                record.channel.send({
+                    "jsonrpc": "2.0",
+                    "id": record.client_id,
+                    "error": {"code": -32603, "message": f"the upstream MCP server is gone: {reason}"},
+                })
+            except (OSError, ValueError):
+                pass
+        for inbox in internal:
+            inbox.put({"error": {"code": -32603, "message": reason}})
+        self.closed.set()
+
+    def _send_upstream(self, message: Mapping[str, Any], descriptor: Mapping[str, Any] | None = None) -> None:
+        self.upstream.send(message, descriptor)
+
+    def _forward(self, message: Mapping[str, Any], channel: ClientChannel, descriptor: Mapping[str, Any] | None = None) -> None:
+        """Send a client's request upstream under a proxy-assigned id."""
+
+        upstream_id = f"{_UPSTREAM_ID_PREFIX}{next(self._ids)}"
+        outgoing = json.loads(json.dumps(message))
+        outgoing["id"] = upstream_id
+        params = outgoing.get("params") if isinstance(outgoing.get("params"), dict) else None
+        meta = params.get("_meta") if params is not None and isinstance(params.get("_meta"), dict) else None
+        record = _Forwarded(channel, message.get("id"), str(message.get("method")))
+        if meta is not None and "progressToken" in meta:
+            record.progress_token = meta["progressToken"]
+            record.upstream_progress_token = f"{upstream_id}-progress"
+            meta["progressToken"] = record.upstream_progress_token
+        if record.method == "tools/list":
+            record.first_page = not (params or {}).get("cursor")
+        with self._lock:
+            self._forwarded[upstream_id] = record
+            self._by_client[self._ckey(channel, record.client_id)] = upstream_id
+            if record.upstream_progress_token is not None:
+                self._progress[record.upstream_progress_token] = upstream_id
+        try:
+            self._send_upstream(outgoing, descriptor)
+        except (OSError, ValueError) as exc:
+            self._drop(upstream_id)
+            channel.send({"jsonrpc": "2.0", "id": record.client_id, "error": {"code": -32603, "message": f"could not reach the upstream MCP server: {exc}"}})
+
+    def _drop(self, upstream_id: str) -> _Forwarded | None:
+        with self._lock:
+            record = self._forwarded.pop(upstream_id, None)
+            if record is not None:
+                self._by_client.pop(self._ckey(record.channel, record.client_id), None)
+                if record.upstream_progress_token is not None:
+                    self._progress.pop(record.upstream_progress_token, None)
+        return record
 
     # -- tools/list observation -------------------------------------------
 
@@ -817,7 +1014,7 @@ class StdioMCPProxy:
         tools = result.get("tools") if isinstance(result, Mapping) else None
         if not isinstance(tools, list):
             return
-        with self._state_lock:
+        with self._lock:
             if first_page:
                 self._cache.tools = {}
             for tool in tools:
@@ -826,23 +1023,35 @@ class StdioMCPProxy:
             if not (isinstance(result, Mapping) and result.get("nextCursor")):
                 self._cache.fresh = True
 
-    def _fetch_tools(self) -> None:
+    def _fetch_tools(self, meta: Mapping[str, Any]) -> None:
+        """List the upstream's tools itself, repeating the client's envelope keys.
+
+        A stateless (2026-07-28) server needs the protocol version and client
+        capabilities in every request, so the proxy's own ``tools/list``
+        carries the same ``_meta`` envelope as the call that needed it.
+        """
+
         cursor: Any = None
         first = True
-        while True:
-            request_id = f"{_INTERNAL_ID_PREFIX}{next(self._ids)}"
+        while not self.closed.is_set():
+            request_id = f"{_UPSTREAM_ID_PREFIX}{next(self._ids)}"
             inbox: "queue.Queue[dict[str, Any]]" = queue.Queue()
-            with self._state_lock:
+            with self._lock:
                 self._internal[request_id] = inbox
             params: dict[str, Any] = {"cursor": cursor} if cursor else {}
-            self._send_upstream({"jsonrpc": "2.0", "id": request_id, "method": "tools/list", "params": params})
+            if meta:
+                params["_meta"] = dict(meta)
             try:
+                self._send_upstream({"jsonrpc": "2.0", "id": request_id, "method": "tools/list", "params": params})
                 response = inbox.get(timeout=self.tools_list_timeout)
             except queue.Empty:
-                self._note("upstream did not answer tools/list in time")
+                self.note("upstream did not answer tools/list in time")
+                return
+            except (OSError, ValueError) as exc:
+                self.note(f"could not list the upstream's tools: {exc}")
                 return
             finally:
-                with self._state_lock:
+                with self._lock:
                     self._internal.pop(request_id, None)
             result = response.get("result")
             if not isinstance(result, Mapping):
@@ -853,88 +1062,116 @@ class StdioMCPProxy:
             if not cursor:
                 return
 
-    def _descriptor_for(self, name: Any) -> Mapping[str, Any] | None:
-        with self._state_lock:
+    def descriptor_for(self, name: Any, meta: Mapping[str, Any] | None = None) -> Mapping[str, Any] | None:
+        with self._lock:
             fresh = self._cache.fresh
             found = self._cache.tools.get(name) if isinstance(name, str) else None
         if found is None or not fresh:
-            self._fetch_tools()
-            with self._state_lock:
+            self._fetch_tools(meta or {})
+            with self._lock:
                 found = self._cache.tools.get(name) if isinstance(name, str) else None
         return found
 
     # -- client -> upstream --------------------------------------------------
 
-    def _handle_client(self, raw: bytes) -> None:
+    def client_raw(self, raw: bytes, channel: ClientChannel, transport: Mapping[str, Any] | None = None) -> None:
         try:
             message = json.loads(raw)
         except (json.JSONDecodeError, UnicodeDecodeError):
-            self._send_client({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
+            channel.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
             return
+        self.client_message(message, channel, transport)
+
+    def client_message(self, message: Any, channel: ClientChannel, transport: Mapping[str, Any] | None = None) -> None:
+        """Handle one message from a client.
+
+        ``transport`` carries an HTTP front end's observations of the request
+        (its real routing headers); stdio passes ``None``.
+        """
+
         if isinstance(message, list):
-            self._send_client({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "JSON-RPC batches are not supported by the AiNIR proxy"}})
+            channel.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "JSON-RPC batches are not supported by the AiNIR proxy"}})
             return
         if not isinstance(message, dict):
-            self._send_client({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}})
+            channel.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}})
             return
         method = message.get("method")
         has_id = "id" in message
+        if method is None:
+            # A response to a request the server sent this client.
+            self._send_upstream(message)
+            return
         if method == "tools/call":
-            self._handle_tools_call(message, raw)
+            self.handle_tools_call(message, channel, transport)
             return
         if method == "notifications/cancelled":
             params = message.get("params") if isinstance(message.get("params"), Mapping) else {}
-            with self._state_lock:
-                event = self._waiting.get(self._key(params.get("requestId")))
+            ckey = self._ckey(channel, params.get("requestId"))
+            with self._lock:
+                event = self._waiting.get(ckey)
+                upstream_id = self._by_client.get(ckey)
             if event is not None:
                 # The request never reached upstream; stop waiting, send nothing.
                 event.set()
                 return
-        if method == "initialize" and has_id:
-            with self._state_lock:
-                self._pending_initialize.add(self._key(message["id"]))
-        elif method == "tools/list" and has_id:
-            params = message.get("params") if isinstance(message.get("params"), Mapping) else {}
-            with self._state_lock:
-                self._pending_tools_list[self._key(message["id"])] = not params.get("cursor")
-        self._send_upstream(raw)
+            if upstream_id is None:
+                return
+            outgoing = json.loads(json.dumps(message))
+            outgoing["params"]["requestId"] = upstream_id
+            self._send_upstream(outgoing)
+            return
+        if has_id:
+            self._forward(message, channel)
+        else:
+            self._send_upstream(message)
 
-    def _handle_tools_call(self, message: dict[str, Any], raw: bytes) -> None:
+    def handle_tools_call(self, message: dict[str, Any], channel: ClientChannel, transport: Mapping[str, Any] | None = None) -> None:
         params = message.get("params") if isinstance(message.get("params"), Mapping) else {}
-        descriptor = self._descriptor_for(params.get("name"))
+        descriptor = self.descriptor_for(params.get("name"), envelope_meta(message))
+        observed: Transport = transport if transport is not None else channel.protocol_version
         try:
-            decision = self.policy.decide(message, descriptor, self._protocol_version)
+            decision = self.policy.decide(message, descriptor, observed)
         except Exception as exc:  # fail closed: no receipt, no forward
-            self._note(f"refusing tools/call because no receipt could be recorded: {exc}")
+            self.note(f"refusing tools/call because no receipt could be recorded: {exc}")
             if "id" in message:
-                self._send_client({
+                channel.send({
                     "jsonrpc": "2.0",
                     "id": message.get("id"),
                     "error": {"code": REFUSAL_ERROR_CODE, "message": "AiNIR refused this tools/call: the decision receipt could not be recorded"},
                 })
             return
-        self._note(f"{_label(decision)}: {decision.reason} [{decision.receipt.get('receipt_id')}]")
+        self.note(f"{_label(decision)}: {decision.reason} [{decision.receipt.get('receipt_id')}]")
         if decision.pending_request_id is not None and "id" in message:
-            self._start_wait(message, raw, decision.pending_request_id)
+            self._start_wait(message, channel, observed, descriptor, decision.pending_request_id)
             return
-        self._finish(message, raw, decision)
+        self._finish(message, channel, descriptor, decision)
 
-    def _finish(self, message: Mapping[str, Any], raw: bytes, decision: ProxyDecision) -> None:
+    def _finish(self, message: Mapping[str, Any], channel: ClientChannel, descriptor: Mapping[str, Any] | None, decision: ProxyDecision) -> None:
         if decision.forwarded:
-            self._send_upstream(raw)
+            if "id" in message:
+                self._forward(message, channel, descriptor)
+            else:
+                self._send_upstream(message, descriptor)
         elif "id" in message:
-            self._send_client(refusal_response(message.get("id"), decision, self.refusal_format))
+            channel.send(refusal_response(message.get("id"), decision, self.refusal_format))
 
     # -- waiting for a person ----------------------------------------------
 
-    def _start_wait(self, message: dict[str, Any], raw: bytes, approval_request_id: str) -> None:
-        key = self._key(message.get("id"))
+    def _start_wait(
+        self,
+        message: dict[str, Any],
+        channel: ClientChannel,
+        observed: Transport,
+        descriptor: Mapping[str, Any] | None,
+        approval_request_id: str,
+    ) -> None:
+        ckey = self._ckey(channel, message.get("id"))
         cancelled = threading.Event()
-        with self._state_lock:
-            self._waiting[key] = cancelled
+        with self._lock:
+            self._waiting[ckey] = cancelled
         thread = threading.Thread(
             target=self._await_approval,
-            args=(message, raw, approval_request_id, key, cancelled),
+            args=(message, channel, observed, approval_request_id, ckey, cancelled),
             daemon=True,
             name=f"ainir-approval-{approval_request_id}",
         )
@@ -943,9 +1180,10 @@ class StdioMCPProxy:
     def _await_approval(
         self,
         message: dict[str, Any],
-        raw: bytes,
+        channel: ClientChannel,
+        observed: Transport,
         approval_request_id: str,
-        key: Any,
+        ckey: tuple[int, Any],
         cancelled: threading.Event,
     ) -> None:
         """Hold the client's request open while a person decides.
@@ -968,7 +1206,7 @@ class StdioMCPProxy:
             deadline = time.monotonic() + gate.wait_seconds
             next_progress = time.monotonic()
             progress = 0
-            while not self._done.is_set():
+            while not self.closed.is_set():
                 if cancelled.is_set():
                     outcome = "cancelled"
                     break
@@ -980,7 +1218,7 @@ class StdioMCPProxy:
                     break
                 if progress_token is not None and now >= next_progress:
                     progress += 1
-                    self._send_client({
+                    channel.send({
                         "jsonrpc": "2.0",
                         "method": "notifications/progress",
                         "params": {
@@ -991,19 +1229,19 @@ class StdioMCPProxy:
                     })
                     next_progress = now + PROGRESS_INTERVAL_SECONDS
                 cancelled.wait(min(gate.poll_seconds, max(0.0, deadline - now)))
-            if self._done.is_set():
+            if self.closed.is_set() or cancelled.is_set():
                 outcome = "cancelled"
-            descriptor = self._descriptor_for(params.get("name"))
-            decision = self.policy.resolve(message, descriptor, self._protocol_version, approval_request_id, outcome)
-            self._note(f"{_label(decision)}: {decision.reason} [{decision.receipt.get('receipt_id')}]")
+            descriptor = self.descriptor_for(params.get("name"), envelope_meta(message))
+            decision = self.policy.resolve(message, descriptor, observed, approval_request_id, outcome)
+            self.note(f"{_label(decision)}: {decision.reason} [{decision.receipt.get('receipt_id')}]")
             if outcome == "cancelled" and not decision.forwarded:
                 return
-            self._finish(message, raw, decision)
+            self._finish(message, channel, descriptor, decision)
         except Exception as exc:  # fail closed
-            self._note(f"refusing tools/call after waiting: {exc}")
+            self.note(f"refusing tools/call after waiting: {exc}")
             if not cancelled.is_set():
                 try:
-                    self._send_client({
+                    channel.send({
                         "jsonrpc": "2.0",
                         "id": message.get("id"),
                         "error": {"code": REFUSAL_ERROR_CODE, "message": "AiNIR refused this tools/call: the approval could not be resolved"},
@@ -1011,85 +1249,169 @@ class StdioMCPProxy:
                 except (OSError, ValueError):
                     pass
         finally:
-            with self._state_lock:
-                self._waiting.pop(key, None)
+            with self._lock:
+                self._waiting.pop(ckey, None)
+
+    def cancel_channel(self, channel: ClientChannel) -> None:
+        """A client went away: stop its waits and forget its requests."""
+
+        cid = self._scope(channel)
+        with self._lock:
+            events = [event for key, event in self._waiting.items() if key[0] == cid]
+            upstream_ids = [uid for uid, record in self._forwarded.items() if self._scope(record.channel) == cid]
+        for event in events:
+            event.set()
+        for upstream_id in upstream_ids:
+            self._drop(upstream_id)
+            try:
+                self._send_upstream({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": upstream_id, "reason": "client went away"}})
+            except (OSError, ValueError):
+                pass
 
     # -- upstream -> client --------------------------------------------------
 
-    def _handle_upstream(self, raw: bytes) -> None:
+    def upstream_message(self, raw: bytes) -> None:
         try:
             message = json.loads(raw)
         except (json.JSONDecodeError, UnicodeDecodeError):
-            self._send_client(raw)
+            self.note("dropped a message from upstream that is not JSON")
             return
-        if isinstance(message, dict) and "method" not in message and "id" in message:
+        if not isinstance(message, dict):
+            self.note("dropped a message from upstream that is not a JSON-RPC object")
+            return
+        method = message.get("method")
+        if method is None and "id" in message:
             identifier = message.get("id")
-            if isinstance(identifier, str) and identifier.startswith(_INTERNAL_ID_PREFIX):
-                with self._state_lock:
-                    inbox = self._internal.get(identifier)
-                if inbox is not None:
-                    inbox.put(message)
-                    return
-            key = self._key(identifier)
-            with self._state_lock:
-                was_initialize = key in self._pending_initialize
-                self._pending_initialize.discard(key)
-                first_page = self._pending_tools_list.pop(key, None)
+            if not isinstance(identifier, str):
+                self.note("dropped a response from upstream to a request the proxy did not send")
+                return
+            with self._lock:
+                inbox = self._internal.get(identifier)
+            if inbox is not None:
+                inbox.put(message)
+                return
+            record = self._drop(identifier)
+            if record is None:
+                self.note("dropped a response from upstream to a request the proxy did not send")
+                return
             result = message.get("result")
-            if was_initialize and isinstance(result, Mapping) and isinstance(result.get("protocolVersion"), str):
-                self._protocol_version = result["protocolVersion"]
-            if first_page is not None:
-                self._absorb_tools_page(result, first_page)
-        elif isinstance(message, dict) and message.get("method") == "notifications/tools/list_changed":
-            with self._state_lock:
+            if record.method == "initialize" and isinstance(result, Mapping) and isinstance(result.get("protocolVersion"), str):
+                record.channel.protocol_version = result["protocolVersion"]
+                covered = self.policy.profile.data.get("protocol_versions") or []
+                if result["protocolVersion"] not in covered:
+                    # Fail at the handshake, where the reason is clear, instead
+                    # of refusing every later call as an invalid envelope.
+                    self.note(f"refused the session: the server negotiated MCP {result['protocolVersion']}, which the approved profile does not cover ({', '.join(covered)})")
+                    message = {
+                        "jsonrpc": "2.0",
+                        "id": record.client_id,
+                        "error": {
+                            "code": -32602,
+                            "message": (
+                                f"AiNIR proxy: the server negotiated MCP protocol version {result['protocolVersion']}, "
+                                f"which the approved profile does not cover ({', '.join(covered)}); every tool call would be refused"
+                            ),
+                            "data": {"ainir": {"protocol_version": result["protocolVersion"], "profile_protocol_versions": list(covered)}},
+                        },
+                    }
+                    self._deliver(record.channel, message)
+                    return
+            if record.first_page is not None:
+                self._absorb_tools_page(result, record.first_page)
+            message["id"] = record.client_id
+            self._deliver(record.channel, message)
+            return
+        if method == "notifications/progress":
+            params = message.get("params") if isinstance(message.get("params"), dict) else {}
+            with self._lock:
+                upstream_id = self._progress.get(str(params.get("progressToken")))
+                record = self._forwarded.get(upstream_id) if upstream_id is not None else None
+            if record is None:
+                return
+            params["progressToken"] = record.progress_token
+            self._deliver(record.channel, message)
+            return
+        if method == "notifications/tools/list_changed":
+            with self._lock:
                 self._cache.fresh = False
-        self._send_client(raw)
+        if self.default_channel is not None:
+            self._deliver(self.default_channel, message)
+        elif "id" in message:
+            # Nobody can answer a server-initiated request here (stateless HTTP).
+            try:
+                self._send_upstream({"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": -32601, "message": "no client can answer server requests on this proxy connection"}})
+            except (OSError, ValueError):
+                pass
 
-    # -- run -----------------------------------------------------------------
-
-    def _pump(self, stream: BinaryIO, handler: Callable[[bytes], None], name: str) -> None:
+    def _deliver(self, channel: ClientChannel, message: Mapping[str, Any]) -> None:
         try:
-            for raw in iter(stream.readline, b""):
-                if raw.strip():
-                    try:
-                        handler(raw.strip())
-                    except (BrokenPipeError, OSError, ValueError) as exc:
-                        self._note(f"{name} relay stopped: {exc}")
-                        break
-        finally:
-            self._done.set()
+            channel.send(message)
+        except (OSError, ValueError) as exc:
+            self.note(f"could not deliver a message to the client: {exc}")
+
+
+class _StreamChannel:
+    """A client on a newline-delimited JSON-RPC stream (stdio)."""
+
+    def __init__(self, stream: BinaryIO) -> None:
+        self.stream = stream
+        self.protocol_version: str | None = None
+        self._lock = threading.Lock()
+
+    def send(self, message: Mapping[str, Any]) -> None:
+        data = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        with self._lock:
+            self.stream.write(data + b"\n")
+            self.stream.flush()
+
+
+class StdioMCPProxy:
+    """A client on stdio, relayed to one upstream server (stdio or HTTP)."""
+
+    def __init__(
+        self,
+        policy: MCPProxyPolicy,
+        upstream_command: Sequence[str] = (),
+        *,
+        upstream: Upstream | None = None,
+        client_in: BinaryIO | None = None,
+        client_out: BinaryIO | None = None,
+        log: TextIO | None = None,
+        refusal_format: str = "jsonrpc-error",
+        tools_list_timeout: float = 15.0,
+        upstream_env: Mapping[str, str] | None = None,
+    ) -> None:
+        if upstream is None:
+            upstream = StdioUpstream(upstream_command, env=upstream_env)
+        self.policy = policy
+        self.client_in = client_in if client_in is not None else sys.stdin.buffer
+        self.channel = _StreamChannel(client_out if client_out is not None else sys.stdout.buffer)
+        self.relay = ProxyRelay(
+            policy,
+            upstream,
+            default_channel=self.channel,
+            log=log,
+            refusal_format=refusal_format,
+            tools_list_timeout=tools_list_timeout,
+        )
 
     def run(self) -> int:
-        self.proc = subprocess.Popen(
-            self.upstream_command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=None,
-            env=self.upstream_env,
-        )
-        assert self.proc.stdout is not None
-        threads = [
-            threading.Thread(target=self._pump, args=(self.proc.stdout, self._handle_upstream, "upstream"), daemon=True),
-            threading.Thread(target=self._pump, args=(self.client_in, self._handle_client, "client"), daemon=True),
-        ]
-        for thread in threads:
-            thread.start()
-        self._done.wait()
-        try:
-            if self.proc.stdin is not None:
-                self.proc.stdin.close()
-        except OSError:
-            pass
-        try:
-            code = self.proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.proc.terminate()
+        self.relay.start()
+
+        def pump() -> None:
             try:
-                code = self.proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                code = self.proc.wait()
-        threads[0].join(timeout=2)
+                for raw in iter(self.client_in.readline, b""):
+                    if raw.strip():
+                        self.relay.client_raw(raw.strip(), self.channel)
+            except (BrokenPipeError, OSError, ValueError) as exc:
+                self.relay.note(f"client relay stopped: {exc}")
+            finally:
+                self.relay.closed.set()
+
+        reader = threading.Thread(target=pump, daemon=True, name="ainir-client-stdio")
+        reader.start()
+        self.relay.closed.wait()
+        code = self.relay.close()
         return 0 if code is None else int(code)
 
 
@@ -1098,12 +1420,14 @@ def build_proxy_policy(
     profile_source: str | Path,
     receipts_dir: str | Path,
     signing_key: SigningKey | None,
-    upstream_command: Sequence[str],
+    upstream_command: Sequence[str] = (),
     server_id: str | None = None,
     server_origin: str | None = None,
     authorization_audience: str | None = None,
     actor_id: str = "ainir.proxy.operator",
     workspace_root: str | None = None,
+    upstream_url: str | None = None,
+    client_transport: str = "stdio",
     approvers: Sequence[str] = (),
     approvals_dir: str | Path | None = None,
     approval_wait: float = DEFAULT_APPROVAL_WAIT_SECONDS,
@@ -1133,6 +1457,29 @@ def build_proxy_policy(
         raise MCPProxyError("the profile names several servers; pass --server-id and --server-origin")
     sid = server_id or defaults[0]  # type: ignore[index]
     origin = server_origin or defaults[1]  # type: ignore[index]
+    transport_summary: dict[str, Any] | None = None
+    if upstream_url is not None:
+        from .mcp_proxy_http import http_transport_summary, parse_upstream_url, upstream_origin
+
+        if upstream_command:
+            raise MCPProxyError("give either an upstream command or --upstream-url, not both")
+        parse_upstream_url(upstream_url)
+        actual = upstream_origin(upstream_url)
+        # Calls are bound to the origin the profile was approved for.  An HTTP
+        # upstream *is* an origin, so the two must agree: otherwise a profile
+        # approved for one server would silently govern another.
+        if origin.rstrip("/").lower() != actual:
+            raise MCPProxyError(
+                f"the upstream URL's origin {actual} is not the server origin the profile binds calls to ({origin}); "
+                "draft and approve a profile for this server (ainir mcp draft --server-origin ...), or pass the matching --server-origin"
+            )
+        transport_summary = http_transport_summary(upstream_url)
+    elif not upstream_command:
+        raise MCPProxyError("the proxy needs an upstream server: a command after -- or --upstream-url")
+    else:
+        transport_summary = {"kind": "stdio", "upstream_command_sha256": sha256_json(list(upstream_command))}
+    # How clients reach the proxy goes into every receipt too.
+    transport_summary["client_transport"] = client_transport
     audience = authorization_audience or (defaults[2] if defaults and defaults[0] == sid else sid)
     if workspace_root is not None and not Path(workspace_root).is_dir():
         raise MCPProxyError(f"workspace root is not a directory: {workspace_root}")
@@ -1168,6 +1515,7 @@ def build_proxy_policy(
         transactions=store,
         config_summary=config_summary,
         config_watch=config_watch,
+        transport_summary=transport_summary,
     )
     if gate is not None:
         try:
@@ -1190,6 +1538,8 @@ def build_proxy_policy_from_config(trusted: TrustedProxyConfig, signing_key: Sig
         receipts_dir=str(config["receipts_dir"]),
         signing_key=signing_key,
         upstream_command=list(config["upstream_command"]),
+        upstream_url=config.get("upstream_url"),
+        client_transport="streamable-http" if config.get("http_listen") else "stdio",
         server_id=config.get("server_id"),
         server_origin=config.get("server_origin"),
         authorization_audience=config.get("authorization_audience"),
@@ -1260,7 +1610,9 @@ __all__ = [
     "ProxyDecision",
     "REFUSAL_ERROR_CODE",
     "REFUSAL_FORMATS",
+    "ProxyRelay",
     "StdioMCPProxy",
+    "StdioUpstream",
     "build_proxy_policy",
     "build_proxy_policy_from_config",
     "record_start_refusal",

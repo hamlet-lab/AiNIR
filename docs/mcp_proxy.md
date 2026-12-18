@@ -4,8 +4,8 @@
 
 ```mermaid
 flowchart LR
-    C[MCP client<br/>agent / IDE / desktop app] -- stdio --> P[ainir mcp proxy]
-    P -- passed calls only --> S[Upstream MCP server]
+    C[MCP client<br/>agent / IDE / desktop app] -- stdio or Streamable HTTP --> P[ainir mcp proxy]
+    P -- passed calls only<br/>stdio or Streamable HTTP --> S[Upstream MCP server]
     P -- every decision --> R[(Signed receipt log)]
 ```
 
@@ -49,6 +49,51 @@ Replace the server command in your client's configuration with `ainir mcp proxy 
 ```
 
 The profile comes from your server's own `tools/list` response: save it, run `ainir mcp draft` on it, review `REVIEW.md`, then `ainir mcp approve`. See [`mcp_profile_authoring.md`](mcp_profile_authoring.md).
+
+### Check it in your desktop app
+
+The proxy is tested in CI with the official MCP client SDKs (Python and TypeScript) and the reference filesystem server, over stdio and Streamable HTTP (`tests/test_mcp_real_clients.py`). A desktop app such as Claude Desktop cannot run in CI, so check it once yourself:
+
+1. Point the app's server entry at the proxy as above and restart the app.
+2. Ask it to list the server's tools: they should all appear.
+3. Ask it to read a note: it should work, and `ainir mcp receipts verify <receipts dir>` should show one more `passed` receipt.
+4. Ask it to delete a note: the app should wait, then show AiNIR's refusal or approval message; with an approver configured, `ainir mcp approvals list` shows the request.
+5. If the app shows an error at start-up that says the server negotiated a protocol version the profile does not cover, draft the profile again (new drafts cover every revision below) or add `--protocol-version` for that revision.
+
+### Protocol versions
+
+`tools/call` has the same shape in every MCP revision the proxy accepts: the handshake revisions `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`, and the stateless revision `2026-07-28`. A profile drafted with `ainir mcp draft` covers all of them unless you pass `--protocol-version`. If the server negotiates a revision the approved profile leaves out, the proxy answers `initialize` with an error that says so (and refuses calls under that revision), instead of refusing every call later with a less clear reason.
+
+## Streamable HTTP
+
+The proxy speaks MCP's Streamable HTTP transport on either side, with the same gate, approvals, signed configuration and receipts as stdio.
+
+**In front of an HTTP server.** Give the server's URL instead of a command:
+
+```bash
+ainir mcp proxy --profile /tmp/notes/approved --upstream-url https://notes.example.com/mcp \
+  --upstream-header Authorization=NOTES_TOKEN
+```
+
+`--upstream-header NAME=ENV_VAR` sends a header whose value is read from an environment variable when the proxy starts, so the secret is never written into the signed configuration. The profile's `server_origin` must be the URL's origin (`https://notes.example.com`); otherwise the proxy refuses to start, because the profile would bind calls to a different server than the one reached. Plain `http://` is only accepted for loopback addresses.
+
+**Serving HTTP to the client.** Add `--listen [HOST:]PORT` (default host `127.0.0.1`, path `/mcp`, change it with `--listen-path`):
+
+```bash
+ainir mcp proxy --profile /tmp/notes/approved --listen 8765 \
+  -- python examples/mcp_proxy/notes_server.py --notes-dir /tmp/notes/files
+```
+
+The client connects to `http://127.0.0.1:8765/mcp`. Both the session style of the handshake revisions (`Mcp-Session-Id`, `GET` for server messages, `DELETE` to end) and the stateless style of `2026-07-28` work. The proxy checks, before it reads the body:
+
+- the path, and that the `Host` header is one of the allowed hosts (loopback names by default, more with `--allowed-host`), which stops DNS-rebinding pages;
+- that a browser `Origin`, if present, is allowed (`--allowed-origin`);
+- the bearer token from `--http-token-file` (at least 32 characters, in a file only you can read), when one is set;
+- for `2026-07-28`, that the routing headers (`Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`) match the body exactly; a mismatch is refused with a receipt (`transport.headers_match_body`), so a gateway that routes on headers cannot be shown a different call than the one AiNIR assessed.
+
+Listening on anything other than a loopback address requires both `--http-token-file` and TLS (`--tls-cert`, `--tls-key`); the proxy refuses to start otherwise. Batches are refused, as on stdio.
+
+All of these go into a signed configuration the same way (`ainir mcp proxy-config create … --upstream-url … --listen …`); such configurations carry the contract `ainir.mcp-proxy-config.v2`, and stdio-only configurations stay `v1`. Receipts record the transport (`transport.kind`, the hashed upstream URL and origin, and `client_transport`). Several proxy processes may share one receipt directory, for example a stdio and an HTTP proxy for the same server: appends take a file lock and continue the chain from its real end.
 
 ## What the proxy decides, and on what basis
 
@@ -165,7 +210,7 @@ With `--config`, everything the proxy does comes from one file signed by an appr
 - that the configuration is exactly what was signed, down to its hash;
 - that every file of the approved profile still has the hash it had when the configuration was signed, and that no file was added or removed;
 - that the receipt signing key is the one the configuration names;
-- that the trust file, the configuration and the receipt, approval and transaction directories are owned by the user running the proxy and not writable by anyone else.
+- that the trust file, the configuration and the receipt, approval and transaction directories are owned by the user running the proxy and not writable by anyone else, and that keys and token files are not readable by anyone else (owner and mode bits on Linux and macOS; owner and access list on Windows).
 
 If any check fails, the proxy does not start the server. It writes a signed refusal receipt to `proxy_start_refusals/` next to the trust file, prints why, and exits `2`. While it runs, it looks again before every call: if the configuration, the trust file or a profile file changes, that call and every later one are refused with `proxy.config_unchanged`, and the server never sees them. To change anything, sign a new configuration and restart.
 
@@ -177,34 +222,48 @@ Each receipt records the configuration it ran under (`proxy_config.mode`, its id
 
 A signature stops a changed configuration from being used. It does not stop an agent that runs commands as you from deleting the trust file, killing the proxy, or reading your files. The way to close that is the usual one for any guard: run the proxy, its keys and its stores as a user the agent is not.
 
+There are three roles. Keep them apart:
+
+| Who | Runs as | May |
+|---|---|---|
+| the proxy | `ainir-proxy` | read its keys, configuration and stores; reach the workspace |
+| the agent (the MCP client or coding agent) | its own user, for example `ainir-agent` | start the proxy through one sudo rule, nothing else as `ainir-proxy` |
+| you, the approver | your own user | run `ainir mcp approvals …` as `ainir-proxy` and type the approver passphrase |
+
+If the agent runs as your own user, the passphrase you type to approve is typed in a session that something with your rights could watch. That is weaker; give the agent its own user when you can.
+
 On Linux:
 
 ```bash
-sudo useradd --system --create-home --home-dir /var/lib/ainir-proxy ainir-proxy
+sudo useradd --system --create-home --home-dir /var/lib/ainir-proxy --shell /usr/sbin/nologin ainir-proxy
 sudo -u ainir-proxy -H ainir mcp approvers init --id alice
 sudo -u ainir-proxy -H ainir mcp approvers trust alice=/var/lib/ainir-proxy/.ainir/approvers/alice.pub.pem
 sudo -u ainir-proxy -H ainir mcp proxy-config create --out /var/lib/ainir-proxy/.ainir/notes-proxy.json \
   --signer alice --profile /var/lib/ainir-proxy/profiles/notes --workspace-root /srv/notes \
   --approver alice=/var/lib/ainir-proxy/.ainir/approvers/alice.pub.pem \
   -- python /opt/notes_server.py --notes-dir /srv/notes
+sudo chown -R ainir-proxy: /srv/notes && sudo chmod 700 /srv/notes /var/lib/ainir-proxy
 ```
 
-Then let your own user start exactly one command as that user, and nothing else. `/etc/sudoers.d/ainir-proxy` (edit with `visudo`):
-
-```text
-youruser ALL=(ainir-proxy) NOPASSWD: /usr/local/bin/ainir-notes-proxy
-```
-
-`/usr/local/bin/ainir-notes-proxy`, owned by root, mode 0755:
+`/usr/local/bin/ainir-notes-proxy`, owned by root, mode 0755 (AiNIR itself and Python must also be installed where neither the agent nor `ainir-proxy` can change them, for example by root):
 
 ```sh
 #!/bin/sh
 exec /usr/local/bin/ainir mcp proxy --config /var/lib/ainir-proxy/.ainir/notes-proxy.json
 ```
 
-In the MCP client's config, the server command becomes `sudo -n -u ainir-proxy -H /usr/local/bin/ainir-notes-proxy`. Approvals are given the same way, from your own terminal: `sudo -u ainir-proxy -H ainir mcp approvals approve <request id> --approver alice` (sudo asks for your password, then AiNIR for alice's passphrase). Keep the workspace (`/srv/notes` above) writable only by `ainir-proxy` if the point is that the agent changes it only through the proxy.
+`/etc/sudoers.d/ainir-proxy` (edit with `visudo`). The `""` means no arguments may be added:
 
-On macOS the same works with a user made in System Settings or `sysadminctl`, and the same sudoers rule. On Windows the ownership checks are skipped; use a separate account and the file permissions Windows gives you.
+```text
+ainir-agent ALL=(ainir-proxy) NOPASSWD: /usr/local/bin/ainir-notes-proxy ""
+youruser    ALL=(ainir-proxy) /usr/local/bin/ainir mcp approvals *
+```
+
+In the agent's MCP client config, the server command becomes `sudo -n -u ainir-proxy -H /usr/local/bin/ainir-notes-proxy`. You approve from your own terminal with `sudo -u ainir-proxy -H ainir mcp approvals approve <request id> --approver alice` (sudo asks for your password, then AiNIR for alice's passphrase). Keep sudo's default of remembering your password per terminal (`timestamp_type=tty`), so a process without your terminal cannot reuse it.
+
+`scripts/check_separate_os_user.py` builds exactly this setup with three real users on a throwaway Linux machine and runs in CI (`separate-os-user-setup`). As the agent it checks that it cannot read the approver key or the receipt signing key; cannot change the signed configuration, the trust file, or the approval and receipt stores; cannot read, list or delete the workspace directly; cannot start the server, a shell or `ainir mcp approvals` as `ainir-proxy`, or pass arguments to the wrapper; cannot stop the running proxy or read its memory. Then it runs the flow: tools are listed and a read passes through the proxy, a delete waits and does not happen, the person sees the request, a wrong passphrase approves nothing, the right one approves it, the same delete goes through once and another delete does not, and the receipts verify with `--require-signed-config` and alice's key. Do not run it on a computer you use; it creates users and sudo rules.
+
+On macOS the same works with users made in System Settings or `sysadminctl` and the same sudoers rules; it is not tested in CI. On Windows, run the proxy under its own account (for example with a scheduled task or a service account) and keep its `.ainir` directory private to that account: the proxy checks Windows access lists itself and refuses to start if anyone other than its own account, `SYSTEM` or `Administrators` can change the trust file, the configuration, the stores or their folders, or read a key or token. Windows has no equivalent of the sudo rule above built in, so how the agent's account starts the proxy is up to you.
 
 ## What no tool-call gateway can stop
 
@@ -227,9 +286,10 @@ ainir mcp receipts replay ~/.ainir/receipts/example.notes.v1 --profile /tmp/note
 
 ## Limits
 
-- **stdio only.** Streamable HTTP is not proxied yet.
+- **HTTP is a transport, not an authentication system.** The listening side checks one bearer token, `Host` and `Origin`; it does not do OAuth. Put it on loopback, or behind TLS with a token, as the proxy enforces.
 - **Calls, not results.** The proxy decides whether a call may run. It does not inspect what the tool returns.
 - **Approvals live on one machine.** The approval store is a local directory. Open requests survive a restart: the proxy signs each request with its receipt key and, on start, picks up the ones that are intact, signed by that key, unused and not expired. A damaged or planted request is ignored and never honoured; the same call then opens a new one. A used marker that is damaged still counts as used.
 - **Snapshots are files, not a database transaction.** A rollback restores the files a call named. It cannot undo effects a tool has outside them.
-- **Tested with a test client and the example server.** It has not yet been run against every MCP client; clients that send JSON-RPC batches will see those batches refused.
+- **Tested with the official SDK clients, not every app.** CI drives the proxy with the official Python and TypeScript MCP clients and the reference filesystem server. Desktop apps are not run in CI (see "Check it in your desktop app"). Clients that send JSON-RPC batches will see those batches refused.
+- **Paths are checked as the profile describes them.** With the reference filesystem server, an absolute path inside the workspace and `create_directory` are refused, because the drafted contracts resolve relative paths and snapshot files, not folders. Adjust the profile if you need them.
 - **Not a production runtime.** Receipts keep `production_runtime_ready: false`, like every other AiNIR RC artifact.

@@ -165,6 +165,18 @@ def _add_env_argument(parser: argparse.ArgumentParser, *, default: str | None = 
     )
 
 
+def _add_http_proxy_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--upstream-url", default=None, help="reach the MCP server over Streamable HTTP at this URL instead of starting a command (plain http only for localhost)")
+    parser.add_argument("--upstream-header", action="append", default=None, metavar="NAME=ENV_VAR", help="send this header to the HTTP upstream, its value read from the environment variable (repeatable); the value is never written to a file")
+    parser.add_argument("--listen", default=None, metavar="[HOST:]PORT", help="serve MCP clients over Streamable HTTP instead of stdio (host defaults to 127.0.0.1)")
+    parser.add_argument("--listen-path", default=None, help="HTTP path for MCP requests (default: /mcp)")
+    parser.add_argument("--http-token-file", default=None, help="private file holding the bearer token clients must send; required when listening on anything but this machine")
+    parser.add_argument("--tls-cert", default=None, help="TLS certificate (PEM); required with --tls-key when listening on anything but this machine")
+    parser.add_argument("--tls-key", default=None, help="TLS private key (PEM, private file)")
+    parser.add_argument("--allowed-origin", action="append", default=None, help="browser Origin allowed to call the proxy (repeatable; default: the proxy's own address)")
+    parser.add_argument("--allowed-host", action="append", default=None, help="Host header the proxy answers to (repeatable; default: the address it listens on)")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ainir",
@@ -377,6 +389,7 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_proxy.add_argument("--approval-ttl", type=int, default=600, help="seconds an approval request stays open for a repeated call (default: 600)")
     mcp_proxy.add_argument("--transactions-dir", default=None, help="where file snapshots for transaction-required tools go (default: ~/.ainir/transactions)")
     mcp_proxy.add_argument("--no-transactions", action="store_true", help="never prepare transactions; refuse tools whose contract requires one")
+    _add_http_proxy_args(mcp_proxy)
     mcp_proxy.add_argument("upstream", nargs=argparse.REMAINDER, help="-- followed by the upstream MCP server command")
     mcp_proxy_config = mcp_sub.add_parser("proxy-config", help="create or check a signed MCP proxy configuration")
     mcp_proxy_config_sub = mcp_proxy_config.add_subparsers(dest="mcp_proxy_config_command", required=True)
@@ -403,6 +416,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pc_create.add_argument("--approval-ttl", type=int, default=600)
     pc_create.add_argument("--transactions-dir", default=None, help="default: ~/.ainir/transactions")
     pc_create.add_argument("--no-transactions", action="store_true")
+    _add_http_proxy_args(pc_create)
     pc_create.add_argument("upstream", nargs=argparse.REMAINDER, help="-- followed by the upstream MCP server command")
     pc_verify = mcp_proxy_config_sub.add_parser("verify", help="run the proxy's start-up checks on a configuration without starting it")
     pc_verify.add_argument("config")
@@ -781,7 +795,111 @@ _PROXY_FLAG_DEFAULTS = {
     "server_origin": None, "authorization_audience": None, "actor": "ainir.proxy.operator",
     "refusal_format": "jsonrpc-error", "approver": None, "approvals_dir": None, "approval_wait": 50.0,
     "approval_ttl": 600, "transactions_dir": None, "no_transactions": False,
+    "upstream_url": None, "upstream_header": None, "listen": None, "listen_path": None, "http_token_file": None,
+    "tls_cert": None, "tls_key": None, "allowed_origin": None, "allowed_host": None,
 }
+
+
+def _header_env_specs(specs: Any) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for spec in specs or []:
+        name, sep, variable = str(spec).partition("=")
+        if not sep or not name or not variable:
+            raise ValueError(f"--upstream-header must look like NAME=ENV_VAR (got {spec!r})")
+        out[name] = variable
+    return out
+
+
+def _http_listen_from_args(args: argparse.Namespace) -> dict[str, Any] | None:
+    from .mcp_proxy_http import parse_listen
+
+    extras = [args.listen_path, args.http_token_file, args.tls_cert, args.tls_key, args.allowed_origin, args.allowed_host]
+    if args.listen is None:
+        if any(item for item in extras):
+            raise ValueError("--listen-path, --http-token-file, --tls-cert, --tls-key, --allowed-origin and --allowed-host need --listen")
+        return None
+    host, port = parse_listen(args.listen)
+    return {
+        "host": host,
+        "port": port,
+        "path": args.listen_path or "/mcp",
+        "token_file": args.http_token_file,
+        "tls_cert_file": args.tls_cert,
+        "tls_key_file": args.tls_key,
+        "allowed_origins": list(args.allowed_origin or []),
+        "allowed_hosts": list(args.allowed_host or []),
+    }
+
+
+def _exit_past_blocked_stdin(code: int) -> None:
+    """Leave now if a thread is still blocked reading the client's stdin.
+
+    When the upstream server goes away first, the thread reading the client
+    is stuck in a read that no signal ends; letting the interpreter shut down
+    around it aborts the process.  Everything the proxy writes (replies,
+    receipts) is already flushed by the time ``run`` returns.
+    """
+
+    import os
+    import threading
+
+    if threading.active_count() > 1:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
+
+
+def _serve_proxy(
+    policy: Any,
+    *,
+    upstream_command: list[str],
+    upstream_url: str | None,
+    upstream_headers_env: Mapping[str, str],
+    http_listen: Mapping[str, Any] | None,
+    refusal_format: str,
+) -> int:
+    """Run the proxy over stdio or HTTP once the policy is built."""
+
+    from .mcp_proxy import MCPProxyError, StdioMCPProxy, StdioUpstream
+    from .mcp_proxy_http import HTTPListenSettings, HTTPUpstream, MCPProxyHTTPServer, load_token_file, read_header_env
+
+    try:
+        if upstream_url:
+            headers = read_header_env(upstream_headers_env)
+
+            def factory() -> Any:
+                return HTTPUpstream(upstream_url, headers=headers)
+        else:
+            def factory() -> Any:
+                return StdioUpstream(upstream_command)
+        if http_listen is None:
+            code = StdioMCPProxy(policy, upstream=factory(), refusal_format=refusal_format).run()
+            _exit_past_blocked_stdin(code)
+            return code
+        token = load_token_file(str(http_listen["token_file"])) if http_listen.get("token_file") else None
+        settings = HTTPListenSettings(
+            host=str(http_listen["host"]),
+            port=int(http_listen["port"]),
+            path=str(http_listen.get("path") or "/mcp"),
+            token=token,
+            tls_cert=http_listen.get("tls_cert_file"),
+            tls_key=http_listen.get("tls_key_file"),
+            allowed_origins=tuple(http_listen.get("allowed_origins") or ()),
+            allowed_hosts=tuple(http_listen.get("allowed_hosts") or ()),
+        )
+        server = MCPProxyHTTPServer(policy, factory, settings, refusal_format=refusal_format)
+        print(
+            f"[ainir proxy] serving MCP over HTTP at {server.url}" + (" (bearer token required)" if token else " (this machine only, no token)"),
+            file=sys.stderr,
+        )
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        return 0
+    except (MCPProxyError, OSError, ValueError) as exc:
+        print(f"[ainir proxy] stopped: {exc}", file=sys.stderr)
+        return 2
 
 
 def _announce_policy(policy: Any, signing_key: Any) -> None:
@@ -807,7 +925,7 @@ def _announce_policy(policy: Any, signing_key: Any) -> None:
 
 def _run_mcp_proxy_signed(args: argparse.Namespace) -> int:
     from .mcp_call_receipts import MCPCallReceiptError
-    from .mcp_proxy import MCPProxyError, StdioMCPProxy, build_proxy_policy_from_config, record_start_refusal
+    from .mcp_proxy import MCPProxyError, build_proxy_policy_from_config, record_start_refusal
     from .mcp_proxy_config import MCPProxyConfigError, default_trust_file, load_trusted_proxy_config
     from .signing import SigningError, load_signing_key
 
@@ -833,17 +951,19 @@ def _run_mcp_proxy_signed(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     _announce_policy(policy, signing_key)
-    try:
-        proxy = StdioMCPProxy(policy, list(trusted.config["upstream_command"]), refusal_format=str(trusted.config["refusal_format"]))
-        return proxy.run()
-    except (MCPProxyError, OSError) as exc:
-        print(f"[ainir proxy] stopped: {exc}", file=sys.stderr)
-        return 2
+    return _serve_proxy(
+        policy,
+        upstream_command=list(trusted.config["upstream_command"]),
+        upstream_url=trusted.config.get("upstream_url"),
+        upstream_headers_env=dict(trusted.config.get("upstream_headers_env") or {}),
+        http_listen=trusted.config.get("http_listen"),
+        refusal_format=str(trusted.config["refusal_format"]),
+    )
 
 
 def _run_mcp_proxy(args: argparse.Namespace) -> int:
     from .mcp_call_receipts import MCPCallReceiptError
-    from .mcp_proxy import MCPProxyError, StdioMCPProxy, build_proxy_policy, resolve_profile_path
+    from .mcp_proxy import MCPProxyError, build_proxy_policy, resolve_profile_path
     from .mcp_tool_call import load_mcp_tool_call_profile
     from .signing import SigningError, load_or_create_signing_key
 
@@ -852,10 +972,11 @@ def _run_mcp_proxy(args: argparse.Namespace) -> int:
     upstream = list(args.upstream or [])
     if upstream and upstream[0] == "--":
         upstream = upstream[1:]
-    if not args.profile or not upstream:
+    if not args.profile or bool(upstream) == bool(args.upstream_url):
         print(
             "usage: ainir mcp proxy --config <signed proxy config>\n"
-            "   or: ainir mcp proxy --profile <approved profile> -- <upstream MCP server command>   (unsigned trial mode)",
+            "   or: ainir mcp proxy --profile <approved profile> -- <upstream MCP server command>   (unsigned trial mode)\n"
+            "   or: ainir mcp proxy --profile <approved profile> --upstream-url <http(s) MCP server URL>   (unsigned trial mode)",
             file=sys.stderr,
         )
         return 2
@@ -882,6 +1003,7 @@ def _run_mcp_proxy(args: argparse.Namespace) -> int:
             receipts_dir=receipts_dir,
             signing_key=signing_key,
             upstream_command=upstream,
+            upstream_url=args.upstream_url,
             server_id=args.server_id,
             server_origin=args.server_origin,
             authorization_audience=args.authorization_audience,
@@ -889,7 +1011,10 @@ def _run_mcp_proxy(args: argparse.Namespace) -> int:
             workspace_root=args.workspace_root,
             transactions_dir=Path(args.transactions_dir) if args.transactions_dir else _default_ainir_home() / "transactions",
             transactions_enabled=not args.no_transactions,
+            client_transport="streamable-http" if args.listen else "stdio",
         )
+        header_specs = _header_env_specs(args.upstream_header)
+        http_listen = _http_listen_from_args(args)
     except (MCPProxyError, MCPCallReceiptError, SigningError, OSError, ValueError) as exc:
         print(f"[ainir proxy] cannot start: {exc}", file=sys.stderr)
         return 2
@@ -901,12 +1026,14 @@ def _run_mcp_proxy(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     _announce_policy(policy, signing_key)
-    try:
-        proxy = StdioMCPProxy(policy, upstream, refusal_format=args.refusal_format)
-        return proxy.run()
-    except (MCPProxyError, OSError) as exc:
-        print(f"[ainir proxy] stopped: {exc}", file=sys.stderr)
-        return 2
+    return _serve_proxy(
+        policy,
+        upstream_command=upstream,
+        upstream_url=args.upstream_url,
+        upstream_headers_env=header_specs,
+        http_listen=http_listen,
+        refusal_format=args.refusal_format,
+    )
 
 
 def _run_mcp_proxy_config(args: argparse.Namespace) -> int:
@@ -939,8 +1066,8 @@ def _run_mcp_proxy_config(args: argparse.Namespace) -> int:
     upstream = list(args.upstream or [])
     if upstream and upstream[0] == "--":
         upstream = upstream[1:]
-    if not upstream:
-        print("proxy-config create needs the upstream server command after --", file=sys.stderr)
+    if bool(upstream) == bool(args.upstream_url):
+        print("proxy-config create needs exactly one upstream: the server command after --, or --upstream-url", file=sys.stderr)
         return 2
     try:
         approvers: dict[str, str] = {}
@@ -973,6 +1100,9 @@ def _run_mcp_proxy_config(args: argparse.Namespace) -> int:
             approval_wait=args.approval_wait,
             approval_ttl=args.approval_ttl,
             transactions_enabled=not args.no_transactions,
+            upstream_url=args.upstream_url,
+            upstream_headers_env=_header_env_specs(args.upstream_header),
+            http_listen=_http_listen_from_args(args),
         )
         if config["approvers"] and not 0 <= config["approval_wait"] < config["approval_ttl"]:
             raise MCPProxyConfigError("--approval-wait must be >= 0 and shorter than --approval-ttl")

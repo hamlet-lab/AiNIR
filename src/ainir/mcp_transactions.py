@@ -34,6 +34,7 @@ import secrets
 import shutil
 from typing import Any, Mapping
 
+from .winacl import make_private
 from .canonical import sha256_json
 
 TRANSACTION_KIND = "AiNIRMCPProxyTransaction"
@@ -123,6 +124,7 @@ class TransactionStore:
         self.directory.mkdir(parents=True, exist_ok=True)
         try:
             os.chmod(self.directory, 0o700)
+            make_private(self.directory)
         except OSError:  # pragma: no cover - best effort
             pass
 
