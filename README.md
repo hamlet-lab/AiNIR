@@ -134,6 +134,16 @@ ainir receipt replay /tmp/ainir_receipt/*.receipt.json
 
 `replay` re-checks the decision against the registry snapshot recorded in the receipt. See [`docs/trust_receipt.md`](docs/trust_receipt.md).
 
+Sign receipts so an edited or forged one fails verification, and pin the key you expect:
+
+```bash
+ainir keys generate --out ~/.ainir/keys
+ainir receipt issue examples/create_user_outbox_safe/draft.yaml --out-dir /tmp/ainir_receipt --signing-key ~/.ainir/keys/ainir_signing_key.pem
+ainir receipt verify /tmp/ainir_receipt/*.receipt.json --trusted-key ~/.ainir/keys/ainir_signing_key.pub.pem
+```
+
+See [`docs/signed_receipts.md`](docs/signed_receipts.md).
+
 Want the guided path? Start with [`START_HERE.md`](START_HERE.md).
 
 ## Integrate in 5 minutes
@@ -250,6 +260,14 @@ ainir mcp verify-approval profiles/notes --draft drafts/notes
 ```
 
 The draft is treated like any other model or server output: a claim. A tool that describes itself as "Totally safe, read-only" but carries no annotations is still drafted as destructive and `review_required`, because AiNIR never reads description text and missing hints take the most restrictive defaults. A draft cannot be assessed. Approval names the reviewer, records every per-tool decision and every risk it lowers, generates a conformance pack that must pass, and replays byte-for-byte. See [`examples/mcp_profile_draft/`](examples/mcp_profile_draft/README.md).
+
+### Drop it in front of an existing MCP server: change only the client's command
+
+```bash
+ainir mcp proxy --profile profiles/notes --workspace-root ~/notes -- python notes_server.py --notes-dir ~/notes
+```
+
+`ainir mcp proxy` speaks MCP over stdio on both sides. Calls that pass preflight under the approved profile are forwarded unchanged; the rest never reach the server and come back as an MCP error that says why. Every decision, forwarded or refused, gets an Ed25519-signed, hash-chained receipt that `ainir mcp receipts verify` and `ainir mcp receipts replay` can check later. In your client's config, put `ainir mcp proxy --profile … --` in front of the server command you already have. See [`docs/mcp_proxy.md`](docs/mcp_proxy.md) and [`examples/mcp_proxy/`](examples/mcp_proxy/README.md).
 
 AiNIR also includes a host-owned adapter for completed OpenAI Responses `function_call` artifacts. It consumes already-observed JSON and does not call the OpenAI API, execute the function, or submit tool output. See [`examples/openai_function_tool/README.md`](examples/openai_function_tool/README.md) and [`docs/openai_function_tool_host_adapter.md`](docs/openai_function_tool_host_adapter.md).
 

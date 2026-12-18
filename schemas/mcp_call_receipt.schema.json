@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AiNIR MCP Call Receipt",
+  "description": "One line of the MCP proxy's hash-chained decision log. Issued for every tools/call decision, forwarded or refused.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "version",
+    "sequence",
+    "issued_at",
+    "decision",
+    "forwarded",
+    "reason",
+    "failed_checks",
+    "error",
+    "transport",
+    "proxy_binding",
+    "profile",
+    "request",
+    "envelope",
+    "host_context",
+    "assessment",
+    "previous_receipt_sha256",
+    "production_runtime_ready",
+    "receipt_id",
+    "receipt_sha256"
+  ],
+  "properties": {
+    "kind": {
+      "const": "AiNIRMCPCallReceipt"
+    },
+    "version": {
+      "const": "ainir.mcp-call-receipt.v1"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "issued_at": {
+      "type": "string"
+    },
+    "decision": {
+      "enum": [
+        "passed",
+        "refused",
+        "review_required",
+        "invalid"
+      ]
+    },
+    "forwarded": {
+      "type": "boolean"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "failed_checks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "transport": {
+      "type": "object"
+    },
+    "proxy_binding": {
+      "type": "object"
+    },
+    "profile": {
+      "type": "object"
+    },
+    "request": {
+      "type": "object"
+    },
+    "envelope": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "host_context": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "assessment": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "previous_receipt_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "production_runtime_ready": {
+      "const": false
+    },
+    "receipt_id": {
+      "type": "string",
+      "pattern": "^ainir\\.mcp\\.receipt\\.[0-9a-f]{20}$"
+    },
+    "receipt_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scheme",
+        "algorithm",
+        "key_id",
+        "public_key",
+        "artifact_kind",
+        "signed_sha256",
+        "signature"
+      ],
+      "properties": {
+        "scheme": {
+          "const": "ainir.signature.ed25519.v1"
+        },
+        "algorithm": {
+          "const": "ed25519"
+        },
+        "key_id": {
+          "type": "string",
+          "pattern": "^ed25519:[0-9a-f]{32}$"
+        },
+        "public_key": {
+          "type": "string"
+        },
+        "artifact_kind": {
+          "type": "string"
+        },
+        "signed_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "signature": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

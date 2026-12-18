@@ -86,6 +86,12 @@ OPENAI_FUNCTION_CALL_BINDING_CONTRACT: Final = "ainir.openai-function-call-bindi
 OPENAI_FUNCTION_TOOL_PREFLIGHT_KIND: Final = "AiNIROpenAIFunctionToolPreflight"
 OPENAI_FUNCTION_TOOL_PREFLIGHT_CONTRACT: Final = "ainir.openai-function-tool-preflight.v1"
 
+RECEIPT_SIGNATURE_KIND: Final = "AiNIRReceiptSignature"
+RECEIPT_SIGNATURE_CONTRACT: Final = "ainir.receipt-signature.v1"
+
+MCP_CALL_RECEIPT_KIND: Final = "AiNIRMCPCallReceipt"
+MCP_CALL_RECEIPT_CONTRACT: Final = "ainir.mcp-call-receipt.v1"
+
 CONTRACT_MANIFEST_KIND: Final = "AiNIRArtifactContractManifest"
 CONTRACT_MANIFEST_VERSION: Final = "ainir.artifact-contract-manifest.v1"
 
@@ -245,6 +251,20 @@ _ARTIFACT_CONTRACTS: Final = (
         legacy_versions=(LEGACY_TRUST_RECEIPT_VERSION,),
     ),
     ArtifactContractInfo(
+        name="receipt_signature",
+        kind=RECEIPT_SIGNATURE_KIND,
+        identifier=RECEIPT_SIGNATURE_CONTRACT,
+        schema="receipt_signature.schema.json",
+        status="implemented",
+    ),
+    ArtifactContractInfo(
+        name="mcp_call_receipt",
+        kind=MCP_CALL_RECEIPT_KIND,
+        identifier=MCP_CALL_RECEIPT_CONTRACT,
+        schema="mcp_call_receipt.schema.json",
+        status="implemented",
+    ),
+    ArtifactContractInfo(
         name="trust_receipt_replay_report",
         kind=TRUST_RECEIPT_REPLAY_REPORT_KIND,
         identifier=TRUST_RECEIPT_REPLAY_REPORT_CONTRACT,
@@ -338,6 +358,8 @@ __all__ = [
     "EVIDENCE_RESOLUTION_KIND",
     "EVIDENCE_VALIDATION_REPORT_CONTRACT",
     "EVIDENCE_VALIDATION_REPORT_KIND",
+    "MCP_CALL_RECEIPT_CONTRACT",
+    "MCP_CALL_RECEIPT_KIND",
     "MCP_HOST_CONTEXT_CONTRACT",
     "MCP_HOST_CONTEXT_KIND",
     "MCP_TOOL_CALL_ASSESSMENT_CONTRACT",
@@ -368,6 +390,8 @@ __all__ = [
     "MCP_PROFILE_APPROVAL_RECORD_KIND",
     "PROFILE_MANIFEST_CONTRACT",
     "PROFILE_MANIFEST_KIND",
+    "RECEIPT_SIGNATURE_CONTRACT",
+    "RECEIPT_SIGNATURE_KIND",
     "REGISTRY_DIFF_CONTRACT",
     "REGISTRY_DIFF_KIND",
     "REGISTRY_MIGRATION_RECORD_CONTRACT",

@@ -6,6 +6,9 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 
 ### Added
 
+- `ainir mcp proxy` (Python: `ainir.mcp_proxy`): a stdio MCP proxy that runs AiNIR's `tools/call` preflight under an approved profile in front of an unchanged MCP server. Passed calls are forwarded byte-for-byte; other calls get a JSON-RPC error (`-32001`) or, with `--refusal-format tool-result`, an `isError` tool result. The proxy supplies only host observations it actually has, so `review_required` and `transaction_required` tools are refused. It fails closed when a receipt cannot be written. Example server and scripted session in `examples/mcp_proxy/`.
+- MCP call receipts (`ainir.mcp-call-receipt.v1`, Python: `ainir.mcp_call_receipts`): one signed, hash-chained receipt per proxy decision, checked with `ainir mcp receipts verify` and re-decided with `ainir mcp receipts replay`.
+- Ed25519 receipt signatures (Python: `ainir.signing`): `ainir keys generate`, `ainir receipt issue --signing-key`, `ainir receipt sign`, and `ainir receipt verify --trusted-key/--require-signature`. TrustReceipt signatures are detached `*.sig.json` files (`ainir.receipt-signature.v1`), so existing receipts, projection hashes and manifests are unchanged and unsigned receipts still verify, marked `unsigned`. New runtime dependency: `cryptography>=42`.
 - `ainir mcp draft`, `ainir mcp approve` and `ainir mcp verify-approval` (Python: `ainir.mcp_drafting`): propose MCP contracts from a server's `tools/list` result, approve them per tool as a named reviewer, and replay the approval. Drafts are never usable for assessment; descriptions are never read; missing annotations take the most restrictive MCP defaults; lowering risk needs a recorded justification; approval generates and runs a conformance pack. New artifact contracts `ainir.mcp-tool-call-profile-draft.v1` and `ainir.mcp-profile-approval-record.v1` with public schemas.
 
 ### Changed

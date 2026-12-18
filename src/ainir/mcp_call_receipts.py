@@ -1,0 +1,361 @@
+"""Signed, hash-chained receipts for MCP ``tools/call`` decisions.
+
+The MCP proxy writes one receipt per decision, whether the call was forwarded
+or refused.  Each receipt:
+
+* carries the full envelope, host context and assessment the decision was
+  computed from, so it can be **replayed** against the approved profile;
+* is **self-hashed** (``receipt_sha256``) and **signed** with Ed25519, so an
+  edited or forged receipt fails verification;
+* links to the previous receipt (``previous_receipt_sha256``) and carries a
+  ``sequence`` number, so deleting, reordering or inserting receipts in the log
+  is detected.
+
+Receipts contain the call arguments.  Keep the receipt directory private.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import threading
+from typing import Any, Iterable, Mapping
+
+from .canonical import canonical_json, sha256_json
+from .contracts import MCP_CALL_RECEIPT_CONTRACT, MCP_CALL_RECEIPT_KIND
+from .mcp_tool_call import (
+    LoadedMCPToolCallProfile,
+    MCPToolCallError,
+    assess_mcp_tool_call,
+    mcp_tool_call_assessment_projection,
+)
+from .signing import SigningKey, sign_digest, verify_signature_block
+
+RECEIPT_LOG_NAME = "mcp_call_receipts.jsonl"
+MCP_CALL_DECISIONS = frozenset({"passed", "refused", "review_required", "invalid"})
+_RECEIPT_KEYS = frozenset({
+    "kind", "version", "receipt_id", "sequence", "issued_at", "decision", "forwarded", "reason",
+    "failed_checks", "error", "transport", "proxy_binding", "profile", "request", "envelope",
+    "host_context", "assessment", "previous_receipt_sha256", "production_runtime_ready",
+    "receipt_sha256", "signature",
+})
+
+
+class MCPCallReceiptError(ValueError):
+    """Raised when a receipt log cannot be read or extended safely."""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def receipt_body_hash(receipt: Mapping[str, Any]) -> str:
+    return sha256_json({key: value for key, value in receipt.items() if key not in {"receipt_sha256", "signature"}})
+
+
+def build_mcp_call_receipt(
+    *,
+    sequence: int,
+    previous_receipt_sha256: str | None,
+    decision: str,
+    forwarded: bool,
+    reason: str,
+    failed_checks: Iterable[str],
+    error: str | None,
+    transport: Mapping[str, Any],
+    proxy_binding: Mapping[str, Any],
+    profile: Mapping[str, Any],
+    request: Mapping[str, Any],
+    envelope: Mapping[str, Any] | None,
+    host_context: Mapping[str, Any] | None,
+    assessment: Mapping[str, Any] | None,
+    signing_key: SigningKey | None,
+    issued_at: str | None = None,
+) -> dict[str, Any]:
+    if decision not in MCP_CALL_DECISIONS:
+        raise MCPCallReceiptError(f"unsupported decision {decision!r}")
+    if forwarded and decision != "passed":
+        raise MCPCallReceiptError("only a passed decision may be forwarded")
+    receipt: dict[str, Any] = {
+        "kind": MCP_CALL_RECEIPT_KIND,
+        "version": MCP_CALL_RECEIPT_CONTRACT,
+        "sequence": sequence,
+        "issued_at": issued_at or _now(),
+        "decision": decision,
+        "forwarded": forwarded,
+        "reason": reason,
+        "failed_checks": sorted(set(failed_checks)),
+        "error": error,
+        "transport": dict(transport),
+        "proxy_binding": dict(proxy_binding),
+        "profile": dict(profile),
+        "request": dict(request),
+        "envelope": None if envelope is None else json.loads(canonical_json(envelope)),
+        "host_context": None if host_context is None else json.loads(canonical_json(host_context)),
+        "assessment": None if assessment is None else json.loads(canonical_json(assessment)),
+        "previous_receipt_sha256": previous_receipt_sha256,
+        "production_runtime_ready": False,
+    }
+    digest = receipt_body_hash(receipt)
+    receipt["receipt_id"] = "ainir.mcp.receipt." + digest.removeprefix("sha256:")[:20]
+    # receipt_id is derived from the body without itself; rehash with it bound.
+    digest = receipt_body_hash(receipt)
+    receipt["receipt_sha256"] = digest
+    if signing_key is not None:
+        receipt["signature"] = sign_digest(signing_key, artifact_kind=MCP_CALL_RECEIPT_KIND, digest=digest)
+    return receipt
+
+
+class MCPCallReceiptLog:
+    """Append-only JSONL receipt log that continues the hash chain across runs."""
+
+    def __init__(self, directory: str | Path, signing_key: SigningKey | None) -> None:
+        self.directory = Path(directory)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.directory, 0o700)
+        except OSError:  # pragma: no cover - best effort
+            pass
+        self.path = self.directory / RECEIPT_LOG_NAME
+        self.signing_key = signing_key
+        self._lock = threading.Lock()
+        self._sequence, self._previous = self._tail()
+
+    def _tail(self) -> tuple[int, str | None]:
+        if not self.path.exists():
+            return 0, None
+        last: str | None = None
+        with self.path.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                if line.strip():
+                    last = line
+        if last is None:
+            return 0, None
+        try:
+            receipt = json.loads(last)
+        except json.JSONDecodeError as exc:
+            raise MCPCallReceiptError(f"last line of {self.path} is not JSON; refusing to extend a damaged receipt chain") from exc
+        if not isinstance(receipt, Mapping) or receipt_body_hash(receipt) != receipt.get("receipt_sha256") or not isinstance(receipt.get("sequence"), int):
+            raise MCPCallReceiptError(f"last receipt in {self.path} fails its self-hash; refusing to extend a damaged receipt chain")
+        return int(receipt["sequence"]), str(receipt["receipt_sha256"])
+
+    def append(self, **fields: Any) -> dict[str, Any]:
+        with self._lock:
+            receipt = build_mcp_call_receipt(
+                sequence=self._sequence + 1,
+                previous_receipt_sha256=self._previous,
+                signing_key=self.signing_key,
+                **fields,
+            )
+            line = canonical_json(receipt) + "\n"
+            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                os.write(fd, line.encode("utf-8"))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            self._sequence = receipt["sequence"]
+            self._previous = receipt["receipt_sha256"]
+            return receipt
+
+
+def _resolve_log_path(path: str | Path) -> Path:
+    source = Path(path)
+    return source / RECEIPT_LOG_NAME if source.is_dir() else source
+
+
+def load_mcp_call_receipts(path: str | Path) -> list[Any]:
+    source = _resolve_log_path(path)
+    try:
+        text = source.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise MCPCallReceiptError(f"cannot read receipt log {source}: {exc}") from exc
+    receipts: list[Any] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            receipts.append(json.loads(line))
+        except json.JSONDecodeError:
+            receipts.append({"__unparseable_line__": number})
+    return receipts
+
+
+@dataclass(frozen=True)
+class MCPCallReceiptLogReport:
+    overall_status: str
+    log_path: str
+    receipt_count: int
+    decisions: Mapping[str, int]
+    signer_key_ids: tuple[str, ...]
+    failures: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    unsigned_count: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "overall_status": self.overall_status,
+            "log_path": self.log_path,
+            "receipt_count": self.receipt_count,
+            "decisions": dict(self.decisions),
+            "signer_key_ids": list(self.signer_key_ids),
+            "unsigned_count": self.unsigned_count,
+            "failures": [dict(item) for item in self.failures],
+        }
+
+
+def verify_mcp_call_receipt_log(
+    path: str | Path,
+    *,
+    trusted_keys: set[str] | None = None,
+    require_signature: bool = True,
+) -> MCPCallReceiptLogReport:
+    """Verify every receipt's self-hash, signature, chain link and consistency."""
+
+    source = _resolve_log_path(path)
+    receipts = load_mcp_call_receipts(source)
+    failures: list[dict[str, Any]] = []
+    decisions: dict[str, int] = {}
+    signers: set[str] = set()
+    unsigned = 0
+    previous_hash: str | None = None
+    previous_sequence: int | None = None
+
+    def fail(index: int, receipt: Any, check: str, detail: Any) -> None:
+        receipt_id = receipt.get("receipt_id") if isinstance(receipt, Mapping) else None
+        failures.append({"index": index, "receipt_id": receipt_id, "check": check, "detail": detail})
+
+    for index, receipt in enumerate(receipts):
+        if not isinstance(receipt, Mapping) or "__unparseable_line__" in receipt:
+            fail(index, receipt, "receipt.json", "line is not a JSON object")
+            previous_hash, previous_sequence = None, None
+            continue
+        unknown = sorted(set(receipt) - _RECEIPT_KEYS)
+        if unknown:
+            fail(index, receipt, "receipt.unknown_fields", unknown)
+        if receipt.get("kind") != MCP_CALL_RECEIPT_KIND or receipt.get("version") != MCP_CALL_RECEIPT_CONTRACT:
+            fail(index, receipt, "receipt.contract", [receipt.get("kind"), receipt.get("version")])
+        digest = receipt_body_hash(receipt)
+        if digest != receipt.get("receipt_sha256"):
+            fail(index, receipt, "receipt.self_hash", {"stored": receipt.get("receipt_sha256"), "computed": digest})
+        expected_id = "ainir.mcp.receipt." + receipt_body_hash({k: v for k, v in receipt.items() if k != "receipt_id"}).removeprefix("sha256:")[:20]
+        if receipt.get("receipt_id") != expected_id:
+            fail(index, receipt, "receipt.id", {"stored": receipt.get("receipt_id"), "computed": expected_id})
+        sequence = receipt.get("sequence")
+        if index == 0:
+            # A log always starts at the genesis receipt; a missing head means
+            # receipts were cut from the front.
+            if sequence != 1 or receipt.get("previous_receipt_sha256") is not None:
+                fail(index, receipt, "chain.genesis", {"sequence": sequence, "previous_receipt_sha256": receipt.get("previous_receipt_sha256")})
+        else:
+            if receipt.get("previous_receipt_sha256") != previous_hash:
+                fail(index, receipt, "chain.previous_receipt_sha256", {"expected": previous_hash, "actual": receipt.get("previous_receipt_sha256")})
+            if not isinstance(sequence, int) or previous_sequence is None or sequence != previous_sequence + 1:
+                fail(index, receipt, "chain.sequence", {"expected": None if previous_sequence is None else previous_sequence + 1, "actual": sequence})
+        decision = receipt.get("decision")
+        decisions[str(decision)] = decisions.get(str(decision), 0) + 1
+        if decision not in MCP_CALL_DECISIONS:
+            fail(index, receipt, "receipt.decision", decision)
+        if receipt.get("forwarded") is not (decision == "passed"):
+            fail(index, receipt, "receipt.forwarded", {"decision": decision, "forwarded": receipt.get("forwarded")})
+        assessment = receipt.get("assessment")
+        if isinstance(assessment, Mapping):
+            recomputed = sha256_json(mcp_tool_call_assessment_projection(assessment))
+            if recomputed != assessment.get("assessment_sha256"):
+                fail(index, receipt, "assessment.self_hash", {"stored": assessment.get("assessment_sha256"), "computed": recomputed})
+            if assessment.get("overall_status") != decision:
+                fail(index, receipt, "assessment.decision", {"assessment": assessment.get("overall_status"), "receipt": decision})
+        elif decision != "invalid":
+            fail(index, receipt, "assessment.present", "only an invalid decision may lack an assessment")
+        block = receipt.get("signature")
+        if block is None:
+            unsigned += 1
+            if require_signature or trusted_keys is not None:
+                fail(index, receipt, "signature.present", "receipt is unsigned")
+        else:
+            result = verify_signature_block(block, artifact_kind=MCP_CALL_RECEIPT_KIND, digest=digest, trusted_keys=trusted_keys)
+            if result.get("key_id"):
+                signers.add(str(result["key_id"]))
+            if result["status"] != "valid":
+                fail(index, receipt, "signature.valid", result.get("reason"))
+        previous_hash = receipt.get("receipt_sha256") if isinstance(receipt.get("receipt_sha256"), str) else None
+        previous_sequence = sequence if isinstance(sequence, int) else None
+    if not receipts:
+        failures.append({"index": None, "receipt_id": None, "check": "log.empty", "detail": "no receipts"})
+    return MCPCallReceiptLogReport(
+        overall_status="passed" if not failures else "failed",
+        log_path=str(source),
+        receipt_count=len(receipts),
+        decisions=decisions,
+        signer_key_ids=tuple(sorted(signers)),
+        failures=tuple(failures),
+        unsigned_count=unsigned,
+    )
+
+
+def replay_mcp_call_receipts(path: str | Path, profile: LoadedMCPToolCallProfile) -> dict[str, Any]:
+    """Re-run the assessment of every receipt against ``profile``.
+
+    Exact replay requires the profile the receipt was issued under (matched by
+    ``profile_sha256``).  Under another profile the fresh decision is reported
+    next to the historical one; the receipt itself is never changed.
+    """
+
+    receipts = load_mcp_call_receipts(path)
+    profile_sha = profile.data.get("profile_sha256")
+    results: list[dict[str, Any]] = []
+    for receipt in receipts:
+        if not isinstance(receipt, Mapping) or "__unparseable_line__" in receipt:
+            results.append({"receipt_id": None, "status": "failed", "detail": "unparseable receipt"})
+            continue
+        entry: dict[str, Any] = {
+            "receipt_id": receipt.get("receipt_id"),
+            "sequence": receipt.get("sequence"),
+            "tool_name": (receipt.get("request") or {}).get("tool_name"),
+            "historical_decision": receipt.get("decision"),
+            "same_profile": (receipt.get("profile") or {}).get("profile_sha256") == profile_sha,
+        }
+        envelope = receipt.get("envelope")
+        context = receipt.get("host_context")
+        if not isinstance(envelope, Mapping) or not isinstance(context, Mapping):
+            entry.update({"status": "not_replayable", "detail": "decision was made before an envelope could be built", "replayed_decision": None})
+            results.append(entry)
+            continue
+        try:
+            fresh = assess_mcp_tool_call(profile, envelope, context)
+        except MCPToolCallError as exc:
+            entry.update({"status": "failed", "detail": str(exc), "replayed_decision": None})
+            results.append(entry)
+            continue
+        historical_hash = (receipt.get("assessment") or {}).get("assessment_sha256")
+        entry["replayed_decision"] = fresh.get("overall_status")
+        entry["assessment_reproduced"] = fresh.get("assessment_sha256") == historical_hash
+        entry["decision_changed"] = fresh.get("overall_status") != receipt.get("decision")
+        if entry["same_profile"]:
+            entry["status"] = "passed" if entry["assessment_reproduced"] else "failed"
+        else:
+            entry["status"] = "decision_changed" if entry["decision_changed"] else "passed_under_other_profile"
+        results.append(entry)
+    failed = [item for item in results if item["status"] == "failed"]
+    return {
+        "overall_status": "failed" if failed or not results else "passed",
+        "profile_id": profile.profile_id,
+        "profile_sha256": profile_sha,
+        "receipt_count": len(results),
+        "results": results,
+        "execution_performed": False,
+    }
+
+
+__all__ = [
+    "MCPCallReceiptError",
+    "MCPCallReceiptLog",
+    "MCPCallReceiptLogReport",
+    "RECEIPT_LOG_NAME",
+    "build_mcp_call_receipt",
+    "load_mcp_call_receipts",
+    "receipt_body_hash",
+    "replay_mcp_call_receipts",
+    "verify_mcp_call_receipt_log",
+]

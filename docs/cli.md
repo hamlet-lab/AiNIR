@@ -8,7 +8,9 @@ The stable RC2 CLI is organized by purpose. Users do not need to know AiNIR's hi
 ainir verify <draft>
 ainir trust evaluate <draft>
 ainir receipt issue <draft> --out-dir <directory>
-ainir receipt verify <receipt.json>
+ainir receipt verify <receipt.json> [--trusted-key <public-key>] [--require-signature]
+ainir receipt sign <receipt.json> --signing-key <private-key>
+ainir keys generate --out <directory>
 ainir receipt replay <receipt.json> [--draft <draft>]
 ainir evidence bundle <bundle.json>
 ainir evidence policy <policy.json>
@@ -21,6 +23,9 @@ ainir mcp conformance [--profile <profile.yaml>] [--cases <cases.yaml>]
 ainir mcp draft <tools_list.json> --out <dir> --profile-id <id> --server-id <id> --server-origin <origin>
 ainir mcp approve <draft-dir> --reviewer <id> --out <dir> [--decisions <decisions.yaml>] [--exclude <tool>]
 ainir mcp verify-approval <approved-dir> --draft <draft-dir>
+ainir mcp proxy --profile <approved-dir> [--workspace-root <dir>] -- <upstream server command>
+ainir mcp receipts verify <receipts-dir> [--trusted-key <public-key>]
+ainir mcp receipts replay <receipts-dir> --profile <approved-dir>
 ainir openai function-tool normalize <tool.json> <function-call.json> <host-binding.json>
 ainir openai function-tool assess <tool.json> <function-call.json> <host-binding.json> <host-input.json>
 ainir lower <draft> --out-dir <directory>
@@ -90,6 +95,18 @@ ainir mcp conformance [--out-dir reports]
 ```
 
 These commands do not open a transport or execute a tool. `assess` returns exit code `0` only for `passed`; destructive `review_required`, refusal, and invalid results use a nonzero exit code. The host remains responsible for final authorization and execution. See [`mcp_tool_call_profile.md`](mcp_tool_call_profile.md).
+
+## MCP proxy
+
+```bash
+ainir mcp proxy --profile <approved-dir> [--receipts <dir>] [--signing-key <key.pem>] \
+  [--workspace-root <dir>] [--server-id <id> --server-origin <origin>] \
+  [--refusal-format jsonrpc-error|tool-result] -- <upstream server command>
+ainir mcp receipts verify <receipts-dir | mcp_call_receipts.jsonl> [--trusted-key <public-key>] [--allow-unsigned]
+ainir mcp receipts replay <receipts-dir | mcp_call_receipts.jsonl> --profile <approved-dir>
+```
+
+Unlike the preflight commands above, `mcp proxy` does open a transport: it starts the upstream server, speaks MCP over stdio with the client, forwards `tools/call` requests that pass preflight, and refuses the rest. It does not execute tools itself. It exits `2` if it cannot start (draft or invalid profile, broken approval record, damaged receipt log). See [`mcp_proxy.md`](mcp_proxy.md) and [`signed_receipts.md`](signed_receipts.md).
 
 ## Profile authoring and inspection
 

@@ -197,9 +197,16 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="optional RegistrySnapshot output path; defaults to a content-addressed sidecar in --out-dir",
     )
+    receipt_issue.add_argument("--signing-key", default=None, help="Ed25519 private key (from 'ainir keys generate'); writes a detached *.sig.json signature")
     _add_env_argument(receipt_issue)
-    receipt_verify = receipt_sub.add_parser("verify", help="validate receipt JSON, contract fields, and self-hash")
+    receipt_sign = receipt_sub.add_parser("sign", help="sign an existing receipt file with a detached Ed25519 signature")
+    receipt_sign.add_argument("receipt")
+    receipt_sign.add_argument("--signing-key", required=True)
+    receipt_sign.add_argument("--json", action="store_true")
+    receipt_verify = receipt_sub.add_parser("verify", help="validate receipt JSON, contract fields, self-hash and signature")
     receipt_verify.add_argument("receipt")
+    receipt_verify.add_argument("--trusted-key", action="append", default=None, help="public key (file or base64) the signature must come from; repeatable")
+    receipt_verify.add_argument("--require-signature", action="store_true", help="fail unsigned receipts")
     receipt_verify.add_argument("--json", action="store_true")
     receipt_replay = receipt_sub.add_parser("replay", help="re-evaluate a receipt against its draft and registry")
     receipt_replay.add_argument("receipt")
@@ -339,6 +346,32 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_assess.add_argument("--profile", default=BUILTIN_MCP_PROFILE_ID)
     mcp_assess.add_argument("--out-dir", default=None)
     mcp_assess.add_argument("--json", action="store_true")
+    mcp_proxy = mcp_sub.add_parser(
+        "proxy",
+        help="stdio MCP proxy: put AiNIR preflight and signed receipts in front of an MCP server",
+        description="Run as: ainir mcp proxy --profile <approved profile dir> -- <upstream server command>",
+    )
+    mcp_proxy.add_argument("--profile", required=True, help="approved profile directory (from 'ainir mcp approve') or profile.yaml")
+    mcp_proxy.add_argument("--receipts", default=None, help="receipt directory (default: ~/.ainir/receipts/<profile_id>)")
+    mcp_proxy.add_argument("--signing-key", default=None, help="Ed25519 private key; created on first use (default: ~/.ainir/keys/ainir_signing_key.pem)")
+    mcp_proxy.add_argument("--workspace-root", default=None, help="directory that workspace-path arguments must resolve inside")
+    mcp_proxy.add_argument("--server-id", default=None)
+    mcp_proxy.add_argument("--server-origin", default=None)
+    mcp_proxy.add_argument("--authorization-audience", default=None)
+    mcp_proxy.add_argument("--actor", default="ainir.proxy.operator")
+    mcp_proxy.add_argument("--refusal-format", choices=["jsonrpc-error", "tool-result"], default="jsonrpc-error")
+    mcp_proxy.add_argument("upstream", nargs=argparse.REMAINDER, help="-- followed by the upstream MCP server command")
+    mcp_receipts = mcp_sub.add_parser("receipts", help="verify or replay MCP proxy decision receipts")
+    mcp_receipts_sub = mcp_receipts.add_subparsers(dest="mcp_receipts_command", required=True)
+    mcp_receipts_verify = mcp_receipts_sub.add_parser("verify", help="check signatures, self-hashes and the hash chain of a receipt log")
+    mcp_receipts_verify.add_argument("log", help="receipt directory or mcp_call_receipts.jsonl")
+    mcp_receipts_verify.add_argument("--trusted-key", action="append", default=None)
+    mcp_receipts_verify.add_argument("--allow-unsigned", action="store_true")
+    mcp_receipts_verify.add_argument("--json", action="store_true")
+    mcp_receipts_replay = mcp_receipts_sub.add_parser("replay", help="re-run every recorded decision against a profile")
+    mcp_receipts_replay.add_argument("log")
+    mcp_receipts_replay.add_argument("--profile", required=True)
+    mcp_receipts_replay.add_argument("--json", action="store_true")
     mcp_conf = mcp_sub.add_parser("conformance", help="run a bundled or file-bound MCP preflight conformance pack")
     mcp_conf.add_argument("--profile", default=BUILTIN_MCP_PROFILE_ID)
     mcp_conf.add_argument("--cases", default=None)
@@ -438,6 +471,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     contracts = sub.add_parser("contracts", help="show stable artifact contract identifiers")
     contracts.add_argument("--json", action="store_true")
+
+    keys = sub.add_parser("keys", help="create Ed25519 keys for signing receipts")
+    keys_sub = keys.add_subparsers(dest="keys_command", required=True)
+    keys_generate = keys_sub.add_parser("generate", help="write a private key (owner-only) and its public key")
+    keys_generate.add_argument("--out", required=True, help="directory for the key pair")
+    keys_generate.add_argument("--force", action="store_true", help="overwrite an existing key pair")
+    keys_generate.add_argument("--json", action="store_true")
 
     lower = sub.add_parser("lower", help="verify then lower a safe draft into a TypeScript skeleton")
     lower.add_argument("draft")
@@ -646,6 +686,91 @@ def _print_artifact_validation(payload: Mapping[str, Any], *, label: str) -> Non
             print(f"[failed] {check.get('check')} expected={check.get('expected')} actual={check.get('actual')}")
 
 
+def _default_ainir_home() -> Path:
+    return Path.home() / ".ainir"
+
+
+def _run_mcp_proxy(args: argparse.Namespace) -> int:
+    from .mcp_call_receipts import MCPCallReceiptError
+    from .mcp_proxy import MCPProxyError, StdioMCPProxy, build_proxy_policy, resolve_profile_path
+    from .mcp_tool_call import load_mcp_tool_call_profile
+    from .signing import SigningError, load_or_create_signing_key
+
+    upstream = list(args.upstream or [])
+    if upstream and upstream[0] == "--":
+        upstream = upstream[1:]
+    if not upstream:
+        print("usage: ainir mcp proxy --profile <approved profile> -- <upstream MCP server command>", file=sys.stderr)
+        return 2
+    try:
+        key_path = Path(args.signing_key) if args.signing_key else _default_ainir_home() / "keys" / "ainir_signing_key.pem"
+        signing_key, created = load_or_create_signing_key(key_path)
+        if args.receipts:
+            receipts_dir = Path(args.receipts)
+        else:
+            profile_id = load_mcp_tool_call_profile(resolve_profile_path(args.profile)).profile_id or "profile"
+            receipts_dir = _default_ainir_home() / "receipts" / profile_id
+        policy = build_proxy_policy(
+            profile_source=args.profile,
+            receipts_dir=receipts_dir,
+            signing_key=signing_key,
+            upstream_command=upstream,
+            server_id=args.server_id,
+            server_origin=args.server_origin,
+            authorization_audience=args.authorization_audience,
+            actor_id=args.actor,
+            workspace_root=args.workspace_root,
+        )
+    except (MCPProxyError, MCPCallReceiptError, SigningError, OSError, ValueError) as exc:
+        print(f"[ainir proxy] cannot start: {exc}", file=sys.stderr)
+        return 2
+    if created:
+        print(f"[ainir proxy] created signing key {key_path} ({signing_key.key_id})", file=sys.stderr)
+    print(
+        f"[ainir proxy] profile {policy.profile.profile_id}; receipts {policy.receipts.path}; key {signing_key.key_id}",
+        file=sys.stderr,
+    )
+    try:
+        proxy = StdioMCPProxy(policy, upstream, refusal_format=args.refusal_format)
+        return proxy.run()
+    except (MCPProxyError, OSError) as exc:
+        print(f"[ainir proxy] stopped: {exc}", file=sys.stderr)
+        return 2
+
+
+def _run_mcp_receipts(args: argparse.Namespace) -> int:
+    from .mcp_call_receipts import MCPCallReceiptError, replay_mcp_call_receipts, verify_mcp_call_receipt_log
+    from .mcp_proxy import resolve_profile_path
+    from .mcp_tool_call import MCPToolCallError, load_mcp_tool_call_profile
+    from .signing import SigningError, trusted_key_ids
+
+    try:
+        if args.mcp_receipts_command == "verify":
+            trusted = trusted_key_ids(args.trusted_key) if args.trusted_key else None
+            report = verify_mcp_call_receipt_log(args.log, trusted_keys=trusted, require_signature=not args.allow_unsigned).as_dict()
+            if args.json:
+                print(json.dumps(report, indent=2, ensure_ascii=False))
+            else:
+                print(f"mcp_receipts_verify: {report['overall_status']}")
+                print(f"receipts: {report['receipt_count']}  decisions: " + (", ".join(f"{k}={v}" for k, v in sorted(report['decisions'].items())) or "none"))
+                print(f"signed_by: {', '.join(report['signer_key_ids']) or 'none'}{' (trusted)' if trusted and report['overall_status'] == 'passed' else ''}")
+                for failure in report["failures"]:
+                    print(f"[failed] #{failure.get('index')} {failure.get('check')}: {failure.get('detail')}")
+            return 0 if report["overall_status"] == "passed" else 2
+        profile = load_mcp_tool_call_profile(resolve_profile_path(args.profile))
+        report = replay_mcp_call_receipts(args.log, profile)
+    except (MCPCallReceiptError, MCPToolCallError, SigningError, OSError) as exc:
+        print(f"MCP receipts {args.mcp_receipts_command} failed: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(f"mcp_receipts_replay: {report['overall_status']}")
+        for item in report["results"]:
+            print(f"  #{item.get('sequence')} {item.get('tool_name')}: {item.get('historical_decision')} -> {item.get('replayed_decision')} [{item.get('status')}]")
+    return 0 if report["overall_status"] == "passed" else 2
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
     rewritten, legacy_name = _rewrite_legacy_argv(raw_argv)
@@ -677,10 +802,48 @@ def main(argv: Sequence[str] | None = None) -> int:
             _print_trust_decision(decision)
         return 0 if decision["status"] == "passed" else 2
 
+    if args.command == "keys" and args.keys_command == "generate":
+        from .signing import SigningError, generate_signing_key
+
+        try:
+            created = generate_signing_key(args.out, overwrite=args.force)
+        except SigningError as exc:
+            print(f"key generation refused: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(created, indent=2))
+        else:
+            print(f"private_key: {created['private_key_path']}  (keep this secret)")
+            print(f"public_key: {created['public_key_path']}  (share this to let others verify)")
+            print(f"key_id: {created['key_id']}")
+        return 0
+
+    if args.command == "receipt" and args.receipt_command == "sign":
+        from .signing import SigningError, load_signing_key
+        from .trust_receipt_store import sign_trust_receipt_file
+
+        try:
+            signature_path = sign_trust_receipt_file(args.receipt, load_signing_key(args.signing_key))
+        except (SigningError, ValueError, OSError) as exc:
+            print(f"receipt signing failed: {exc}", file=sys.stderr)
+            return 2
+        payload = {"receipt": args.receipt, "signature_path": str(signature_path)}
+        print(json.dumps(payload, indent=2) if args.json else f"signature: {signature_path}")
+        return 0
+
     if args.command == "receipt" and args.receipt_command == "issue":
         context = TrustedExecutionContext.from_environment(args.env, source="cli", purpose="trust_receipt_issue")
         version = LEGACY_TRUST_RECEIPT_VERSION if legacy_contract else TRUST_RECEIPT_CONTRACT
-        issued = issue_trust_receipt(args.draft, args.out_dir, context, contract_version=version)
+        signing_key = None
+        if getattr(args, "signing_key", None):
+            from .signing import SigningError, load_signing_key
+
+            try:
+                signing_key = load_signing_key(args.signing_key)
+            except SigningError as exc:
+                print(f"receipt signing key refused: {exc}", file=sys.stderr)
+                return 2
+        issued = issue_trust_receipt(args.draft, args.out_dir, context, contract_version=version, signing_key=signing_key)
         summary = issued.as_dict()
         if not legacy_contract:
             try:
@@ -722,16 +885,36 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"registry_snapshot: {summary['registry_snapshot_path']}")
             print(f"receipt: {summary['receipt_path']}")
             print(f"decision: {summary['decision_path']}")
+            if summary.get("signature_path"):
+                print(f"signature: {summary['signature_path']}")
         return 0
 
     if args.command == "receipt" and args.receipt_command == "verify":
-        report = verify_trust_receipt_artifact(args.receipt).as_dict()
+        trusted = None
+        if args.trusted_key:
+            from .signing import SigningError, trusted_key_ids
+
+            try:
+                trusted = trusted_key_ids(args.trusted_key)
+            except (SigningError, OSError) as exc:
+                print(f"trusted key refused: {exc}", file=sys.stderr)
+                return 2
+        report = verify_trust_receipt_artifact(
+            args.receipt, trusted_keys=trusted, require_signature=args.require_signature
+        ).as_dict()
         if args.json:
             print(json.dumps(report, indent=2, ensure_ascii=False))
         else:
             print(f"trust_receipt_verify: {report['overall_status']}")
             print(f"receipt_id: {report.get('receipt_id')}")
             print(f"receipt_version: {report.get('receipt_version')}")
+            signature = report.get("signature") or {}
+            label = signature.get("status")
+            if label == "valid":
+                label += f" (key {signature.get('key_id')}{', trusted' if signature.get('key_trusted') else ', not pinned: pass --trusted-key to check who signed'})"
+            elif label == "unsigned":
+                label += " (integrity rests on the self-hash only)"
+            print(f"signature: {label}")
             for check in report.get("checks", []):
                 if check.get("status") != "passed":
                     print(f"[failed] {check.get('check')} expected={check.get('expected')} actual={check.get('actual')}")
@@ -982,6 +1165,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.out_dir:
                 print(f"reports: {args.out_dir}")
         return 0 if payload.get("overall_status", "passed") == "passed" else 2
+
+    if args.command == "mcp" and args.mcp_command == "proxy":
+        return _run_mcp_proxy(args)
+
+    if args.command == "mcp" and args.mcp_command == "receipts":
+        return _run_mcp_receipts(args)
 
     if args.command == "mcp" and args.mcp_command == "conformance":
         try:

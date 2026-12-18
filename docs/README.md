@@ -15,6 +15,7 @@ This directory is the **maintained documentation surface** for the public AiNIR 
 - [`integration_quickstart.md`](integration_quickstart.md) — five-minute integration path.
 - [`mcp_tool_call_profile.md`](mcp_tool_call_profile.md) — bounded MCP `tools/call` preflight.
 - [`mcp_profile_authoring.md`](mcp_profile_authoring.md) — reviewed external MCP profile scaffolding.
+- [`mcp_proxy.md`](mcp_proxy.md) — `ainir mcp proxy`: put AiNIR in front of an MCP server by changing only the client's command.
 - [`openai_function_tool_host_adapter.md`](openai_function_tool_host_adapter.md) — completed function-call binding without API calls or execution.
 - [`mcp_host_owned_adapter.md`](mcp_host_owned_adapter.md) — why final execution remains host-owned.
 - [`profile_authoring.md`](profile_authoring.md) / [`profile_conformance.md`](profile_conformance.md) — additive profile authoring and conformance.
@@ -33,7 +34,7 @@ The pipeline in the order a draft moves through it:
 5. [`evidence_ledger.md`](evidence_ledger.md) / [`evidence_provider_interface.md`](evidence_provider_interface.md) / [`offline_evidence_providers.md`](offline_evidence_providers.md) — evidence boundaries.
 6. [`execution_context.md`](execution_context.md) / [`transaction_binding.md`](transaction_binding.md) / [`verifier_core.md`](verifier_core.md) — trusted context, transaction integrity, and the verifier gates.
 7. [`lowering_gate.md`](lowering_gate.md) — post-verification lowering and host enforcement.
-8. [`trust_receipt.md`](trust_receipt.md) / [`trust_receipt_persistence.md`](trust_receipt_persistence.md) / [`trust_receipt_registry_evolution.md`](trust_receipt_registry_evolution.md) — receipt issue, storage, and replay.
+8. [`trust_receipt.md`](trust_receipt.md) / [`signed_receipts.md`](signed_receipts.md) / [`trust_receipt_persistence.md`](trust_receipt_persistence.md) / [`trust_receipt_registry_evolution.md`](trust_receipt_registry_evolution.md) — receipt issue, signatures, storage, and replay.
 9. [`verified_intent_packet.md`](verified_intent_packet.md) / [`verified_intent_packet_scope.md`](verified_intent_packet_scope.md) — conservative export surface.
 
 Conformance that keeps the pipeline honest:

@@ -24,6 +24,10 @@ AiNIR supports three explicit modes:
 
 No replay mode rewrites the historical receipt. See [`trust_receipt_registry_evolution.md`](trust_receipt_registry_evolution.md) for the artifact and approval model.
 
+## Signatures
+
+`ainir receipt issue --signing-key KEY` (or `ainir receipt sign` later) writes an Ed25519 signature next to the receipt as `<receipt>.sig.json`. The receipt file itself is unchanged. `ainir receipt verify` checks it, `--trusted-key` pins who must have signed, and `--require-signature` fails unsigned receipts. Unsigned receipts still verify and are reported as `signature: unsigned`. See [`signed_receipts.md`](signed_receipts.md).
+
 ## Production boundary
 
 Migration signatures and a production authorization service are not implemented in the public RC. Unsigned local approval therefore requires explicit opt-in and remains marked `production_runtime_ready: false`.
