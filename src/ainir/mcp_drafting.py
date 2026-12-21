@@ -98,8 +98,13 @@ OVERRIDABLE_FIELDS = (
     "rollback_required",
     "max_arguments_bytes",
     "decision_mode",
+    "result_trust",
+    "max_result_bytes",
+    "result_content_types",
 )
 _CONTRACT_FIELDS = OVERRIDABLE_FIELDS + ("required_host_checks",)
+# Optional contract fields copied into the approved profile only when set.
+_OPTIONAL_CONTRACT_FIELDS = ("max_result_bytes", "result_content_types")
 
 # Ordered from most to least restrictive.  The draft picks the first class
 # that any signal supports.
@@ -494,6 +499,19 @@ def infer_mcp_tool_contract(descriptor: Mapping[str, Any]) -> tuple[dict[str, An
         "required_host_checks": list(_MANDATORY_HOST_CHECKS),
         "decision_mode": decision_mode,
     }
+    from .mcp_results import default_result_trust
+
+    result_trust, trust_source = default_result_trust({"risk_class": risk_class}, descriptor)
+    proposed["result_trust"] = result_trust
+    basis.append({
+        "field": "result_trust",
+        "source": "draft_policy",
+        "detail": {
+            "risk_class:network": "untrusted: a network tool returns content from outside",
+            "open_world": "untrusted: the descriptor does not say openWorldHint: false (MCP's default is true)",
+            "closed_world": "trusted: the descriptor says openWorldHint: false and the tool is not a network tool",
+        }[trust_source],
+    })
 
     findings.extend(_runtime_compatibility_findings(descriptor, proposed))
     return proposed, basis, findings
@@ -616,8 +634,14 @@ def draft_mcp_profile(
             for key, value in (("server_id", server_id), ("server_origin", server_origin), ("authorization_audience", authorization_audience))
         )
         if previous is not None and same_binding and previous.get("descriptor_sha256") == descriptor_hash:
-            proposed = {key: deepcopy(previous[key]) for key in _CONTRACT_FIELDS}
+            proposed = {key: deepcopy(previous[key]) for key in _CONTRACT_FIELDS if key in previous}
             basis = [{"field": "*", "source": "baseline_reviewed", "detail": f"unchanged since {baseline_ref['profile_sha256']}"}]
+            if "result_trust" not in proposed:
+                # The baseline predates result rules: draft the label fresh.
+                from .mcp_results import default_result_trust
+
+                proposed["result_trust"], _source = default_result_trust({"risk_class": proposed.get("risk_class")}, descriptor)
+                basis.append({"field": "result_trust", "source": "draft_policy", "detail": f"baseline had no result_trust ({_source})"})
             findings: list[dict[str, str]] = []
             origin = "baseline"
         else:
@@ -806,6 +830,8 @@ def _risk_reductions(proposed: Mapping[str, Any], approved: Mapping[str, Any]) -
         reductions.append(f"risk_class lowered: {proposed.get('risk_class')} -> {approved.get('risk_class')}")
     if proposed.get("decision_mode") == "review_required" and approved.get("decision_mode") == "allow":
         reductions.append("decision_mode lowered: review_required -> allow")
+    if proposed.get("result_trust") == "untrusted" and approved.get("result_trust") == "trusted":
+        reductions.append("result_trust lowered: untrusted -> trusted")
     for flag in ("mutating", "destructive", "transaction_required", "rollback_required"):
         if proposed.get(flag) is True and approved.get(flag) is False:
             reductions.append(f"{flag} lowered: true -> false")
@@ -1016,6 +1042,17 @@ def approve_mcp_profile_draft(
             continue
         contract = deepcopy(proposed)
         contract.update(deepcopy(decision["overrides"]))
+        if "result_trust" not in decision["overrides"] and "result_trust" in contract:
+            # A reviewer who raises the risk class (to network, say) without
+            # naming a trust label gets the stricter label that class implies.
+            from .mcp_results import default_result_trust
+
+            derived, _ = default_result_trust(
+                {"risk_class": contract.get("risk_class")},
+                load_json_mapping(draft_root / entry["descriptor"], label="draft descriptor"),
+            )
+            if derived == "untrusted":
+                contract["result_trust"] = "untrusted"
         reductions = _risk_reductions(proposed, contract)
         record["risk_reductions"] = reductions
         if blocking and decision["action"] == "accept":
@@ -1039,8 +1076,14 @@ def approve_mcp_profile_draft(
             "output_schema_sha256": entry["output_schema_sha256"],
         }
         for key in ("effects", "capabilities", "risk_class", "mutating", "destructive", "idempotent", "resource_bindings",
-                    "transaction_required", "rollback_required", "max_arguments_bytes", "required_host_checks", "decision_mode"):
+                    "transaction_required", "rollback_required", "max_arguments_bytes", "required_host_checks", "decision_mode",
+                    "result_trust"):
             tool[key] = contract.get(key)
+        if tool["result_trust"] is None:
+            tool.pop("result_trust")  # drafted before result rules existed
+        for key in _OPTIONAL_CONTRACT_FIELDS:
+            if contract.get(key) is not None:
+                tool[key] = contract.get(key)
         record["approved_contract_sha256"] = sha256_json(tool)
         approved_tools.append(tool)
         descriptors[name] = load_json_mapping(draft_root / entry["descriptor"], label="draft descriptor")
@@ -1118,6 +1161,12 @@ def _write_approved_profile(
             "raw_credentials_in_arguments": "refuse",
             "task_execution": "refuse",
             "consent_mode": "explicit_per_call",
+            "results": {
+                "credentials": "redact",
+                "after_untrusted": "review_required",
+                "untrusted_window_seconds": 86400,
+                "resources_and_prompts": "untrusted",
+            },
         },
         "tools": approved_tools,
         "production_runtime_ready": False,

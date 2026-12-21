@@ -1145,6 +1145,8 @@ def _run_mcp_receipts(args: argparse.Namespace) -> int:
             else:
                 print(f"mcp_receipts_verify: {report['overall_status']}")
                 print(f"receipts: {report['receipt_count']}  decisions: " + (", ".join(f"{k}={v}" for k, v in sorted(report['decisions'].items())) or "none"))
+                if report.get("result_actions"):
+                    print("results: " + ", ".join(f"{k}={v}" for k, v in sorted(report["result_actions"].items())))
                 print(f"signed_by: {', '.join(report['signer_key_ids']) or 'none'}{' (trusted)' if trusted and report['overall_status'] == 'passed' else ''}")
                 for failure in report["failures"]:
                     print(f"[failed] #{failure.get('index')} {failure.get('check')}: {failure.get('detail')}")
@@ -1175,6 +1177,8 @@ def _approval_lines(request: Mapping[str, Any], status: str | None = None) -> li
         if isinstance(item, Mapping):
             lines.append(f"resource:  {item.get('permission')} {item.get('resource_type')} {item.get('value')}")
     lines.append(f"undo:      {display.get('undo')}")
+    if display.get("why_review"):
+        lines.append(f"why:       {display.get('why_review')}")
     lines.append(f"open:      {request.get('created_at')} -> {request.get('expires_at')}")
     return lines
 

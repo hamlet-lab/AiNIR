@@ -92,6 +92,9 @@ RECEIPT_SIGNATURE_CONTRACT: Final = "ainir.receipt-signature.v1"
 MCP_CALL_RECEIPT_KIND: Final = "AiNIRMCPCallReceipt"
 MCP_CALL_RECEIPT_CONTRACT: Final = "ainir.mcp-call-receipt.v1"
 
+MCP_RESULT_RECEIPT_KIND: Final = "AiNIRMCPResultReceipt"
+MCP_RESULT_RECEIPT_CONTRACT: Final = "ainir.mcp-result-receipt.v1"
+
 CONTRACT_MANIFEST_KIND: Final = "AiNIRArtifactContractManifest"
 CONTRACT_MANIFEST_VERSION: Final = "ainir.artifact-contract-manifest.v1"
 
@@ -265,6 +268,13 @@ _ARTIFACT_CONTRACTS: Final = (
         status="implemented",
     ),
     ArtifactContractInfo(
+        name="mcp_result_receipt",
+        kind=MCP_RESULT_RECEIPT_KIND,
+        identifier=MCP_RESULT_RECEIPT_CONTRACT,
+        schema="mcp_result_receipt.schema.json",
+        status="implemented",
+    ),
+    ArtifactContractInfo(
         name="trust_receipt_replay_report",
         kind=TRUST_RECEIPT_REPLAY_REPORT_KIND,
         identifier=TRUST_RECEIPT_REPLAY_REPORT_CONTRACT,
@@ -362,6 +372,8 @@ __all__ = [
     "MCP_CALL_RECEIPT_KIND",
     "MCP_HOST_CONTEXT_CONTRACT",
     "MCP_HOST_CONTEXT_KIND",
+    "MCP_RESULT_RECEIPT_CONTRACT",
+    "MCP_RESULT_RECEIPT_KIND",
     "MCP_TOOL_CALL_ASSESSMENT_CONTRACT",
     "MCP_TOOL_CALL_ASSESSMENT_KIND",
     "MCP_TOOL_CALL_CONFORMANCE_REPORT_CONTRACT",

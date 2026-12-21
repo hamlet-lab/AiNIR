@@ -36,7 +36,7 @@ from typing import Any
 import pytest
 
 from ainir.mcp_approvals import ApprovalStore, build_approval_decision, generate_approver_key, load_approver_key, parse_trusted_approvers
-from ainir.mcp_call_receipts import load_mcp_call_receipts, verify_mcp_call_receipt_log
+from ainir.mcp_call_receipts import load_mcp_call_decisions, load_mcp_call_receipts, verify_mcp_call_receipt_log
 from ainir.mcp_proxy_config import add_trusted_signer, build_proxy_config, sign_proxy_config, write_proxy_config
 from ainir.signing import load_or_create_signing_key, trusted_key_ids
 
@@ -176,7 +176,7 @@ def _verify_receipts(work: Path, alice: dict[str, str] | None) -> list[dict[str,
         work / "receipts", trusted_keys=trusted_key_ids([str(work / "keys" / "proxy.pub.pem")]), trusted_approvers=approvers
     )
     assert report.overall_status == "passed", report.as_dict()
-    return load_mcp_call_receipts(work / "receipts")
+    return load_mcp_call_decisions(work / "receipts")
 
 
 async def _scenario(target: Any, mode: str, work: Path, alice: dict[str, str] | None) -> dict[str, Any]:

@@ -15,7 +15,7 @@ from typing import Any, Iterator
 
 import pytest
 
-from ainir.mcp_call_receipts import MCPCallReceiptLog, load_mcp_call_receipts, verify_mcp_call_receipt_log
+from ainir.mcp_call_receipts import load_mcp_call_decisions, MCPCallReceiptLog, load_mcp_call_receipts, verify_mcp_call_receipt_log
 from ainir.mcp_proxy import StdioUpstream, build_proxy_policy
 from ainir.mcp_proxy_config import MCPProxyConfigError, build_proxy_config, config_contract_for
 from ainir.mcp_proxy_http import (
@@ -184,7 +184,7 @@ def test_a_session_goes_through_the_gate_and_can_be_closed(proxy: MCPProxyHTTPSe
     connection.close()
     status, _, _ = _post(proxy, {"jsonrpc": "2.0", "id": 5, "method": "ping"}, headers)
     assert status == 404
-    receipts = load_mcp_call_receipts(work / "receipts")
+    receipts = load_mcp_call_decisions(work / "receipts")
     assert [r["decision"] for r in receipts] == ["passed", "refused"]
     assert all(r["transport"]["client_transport"] == "streamable-http" for r in receipts)
 
@@ -216,7 +216,7 @@ def test_stateless_calls_are_gated_and_headers_must_match_the_body(proxy: MCPPro
     status, _, _ = _post(proxy, {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {"_meta": call["params"]["_meta"]}}, {"MCP-Protocol-Version": MODERN, "Mcp-Method": "notifications/initialized"})
     assert status == 202
 
-    receipts = load_mcp_call_receipts(work / "receipts")
+    receipts = load_mcp_call_decisions(work / "receipts")
     assert [r["decision"] for r in receipts] == ["passed", "invalid", "invalid"]
     assert "transport.headers_match_body" in receipts[1]["failed_checks"]
     assert receipts[0]["envelope"]["protocol_version"] == MODERN
