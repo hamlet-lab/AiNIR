@@ -28,7 +28,7 @@ ainir = "ainir.entrypoint:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-ainir = ["registries/*.yaml", "schemas/*.json", "schemas/*.yaml", "profile_packs/*/*.yaml", "profile_packs/*/examples/*/*.yaml", "mcp_profiles/*/*.yaml", "mcp_profiles/*/descriptors/*.json", "demo_examples/*.json", "demo_examples/*/*.yaml"]
+ainir = ["registries/*.yaml", "schemas/*.json", "schemas/*.yaml", "profile_packs/*/*.yaml", "profile_packs/*/examples/*/*.yaml", "mcp_profiles/*/*.yaml", "mcp_profiles/*/descriptors/*.json", "demo_examples/*.json", "demo_examples/*/*.yaml", "mcp_attack_demo/*.json"]
 
 [tool.setuptools.dynamic]
 version = {attr = "ainir._version.__version__"}

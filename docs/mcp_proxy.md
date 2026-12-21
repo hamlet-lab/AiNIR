@@ -13,6 +13,14 @@ Every `tools/call` is assessed with the same preflight as `ainir mcp assess`, un
 
 All other traffic (`initialize`, `tools/list`, resources, prompts, notifications and server-to-client requests) passes through unchanged.
 
+## See it stop an attack
+
+```bash
+ainir demo mcp-attack
+```
+
+runs the same tricked agent against the same notes server without and with the proxy: a prompt-injected note asks for an SSH key to be emailed out and the note deleted, and the server later rewrites a tool's description. Without the proxy all of it happens; with it, the path escape, the email, the delete and the rewritten tool are refused, each with a signed receipt. The agent is a script that obeys whatever it reads, so the outcome does not depend on a model. Results and receipts go to `summary.json` and the folder it prints.
+
 ## Try it in three commands
 
 From a checkout (the example server lives in `examples/`):

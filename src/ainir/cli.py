@@ -584,9 +584,20 @@ def _build_parser() -> argparse.ArgumentParser:
     lower.add_argument("--out-dir", default="out")
     _add_env_argument(lower)
 
-    demo = sub.add_parser("demo", help="run all public demo examples")
+    demo = sub.add_parser(
+        "demo",
+        help="run the public demo examples, or 'ainir demo mcp-attack' for an agent tricked through MCP",
+    )
+    demo.add_argument(
+        "scenario",
+        nargs="?",
+        choices=["workflows", "mcp-attack"],
+        default="workflows",
+        help="workflows (default): the bundled workflow drafts; mcp-attack: the same tricked agent without and with 'ainir mcp proxy'",
+    )
     demo.add_argument("--examples-dir", default="examples")
-    demo.add_argument("--out-dir", default=ainir_temp_str("ainir_demo_results"))
+    demo.add_argument("--out-dir", default=None, help="where results go (default: a folder in the system temp directory)")
+    demo.add_argument("--color", choices=["auto", "always", "never"], default="auto", help="mcp-attack output colour")
     _add_env_argument(demo)
     return parser
 
@@ -2223,6 +2234,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "demo":
+        if args.scenario == "mcp-attack":
+            from .mcp_attack_demo import run_mcp_attack_demo
+
+            return run_mcp_attack_demo(Path(args.out_dir or ainir_temp_str("ainir_mcp_attack_demo")), color=args.color)
+        if args.out_dir is None:
+            args.out_dir = ainir_temp_str("ainir_demo_results")
         context = TrustedExecutionContext.from_environment(args.env, source="cli", purpose="demo")
         return _run_demo(Path(args.examples_dir), Path(args.out_dir), context)
 
