@@ -300,6 +300,11 @@ def run_distribution_contract_check(work_dir: Path) -> dict[str, Any]:
             for p in sorted((source / "src" / "ainir" / "mcp_profiles").rglob("*"))
             if p.is_file() and p.suffix in {".yaml", ".json"}
         ),
+        *(
+            "ainir/" + str(p.relative_to(source / "src" / "ainir")).replace(os.sep, "/")
+            for p in sorted((source / "src" / "ainir" / "mcp_attack_demo").iterdir())
+            if p.is_file() and p.suffix in {".py", ".json"}
+        ),
         "ainir/_version.py",
         "ainir/resources.py",
     }
@@ -320,6 +325,11 @@ def run_distribution_contract_check(work_dir: Path) -> dict[str, Any]:
             "src/ainir/" + str(p.relative_to(source / "src" / "ainir")).replace(os.sep, "/")
             for p in sorted((source / "src" / "ainir" / "mcp_profiles").rglob("*"))
             if p.is_file() and p.suffix in {".yaml", ".json"}
+        ),
+        *(
+            "src/ainir/" + str(p.relative_to(source / "src" / "ainir")).replace(os.sep, "/")
+            for p in sorted((source / "src" / "ainir" / "mcp_attack_demo").iterdir())
+            if p.is_file() and p.suffix in {".py", ".json"}
         ),
         "release/v1_0_rc_candidate_manifest.yaml",
     }
@@ -411,6 +421,26 @@ def run_distribution_contract_check(work_dir: Path) -> dict[str, Any]:
             exit_code=help_result.returncode,
             stdout_tail=help_result.stdout[-1000:],
             stderr_tail=help_result.stderr[-1000:],
+        )
+    )
+
+    attack_out = runtime / "mcp-attack-demo"
+    attack = _installed_cli(site, runtime, ["demo", "mcp-attack", "--out-dir", str(attack_out), "--color", "never"], timeout=300)
+    attack_summary: dict[str, Any] = {}
+    try:
+        attack_summary = json.loads((attack_out / "summary.json").read_text(encoding="utf-8"))
+    except Exception:
+        attack_summary = {}
+    checks.append(
+        _check(
+            "installed_wheel_mcp_attack_demo",
+            attack.returncode == 0
+            and attack_summary.get("overall_status") == "passed"
+            and attack_summary.get("receipts_verified") is True,
+            exit_code=attack.returncode,
+            overall_status=attack_summary.get("overall_status"),
+            stdout_tail=attack.stdout[-1500:],
+            stderr_tail=attack.stderr[-1500:],
         )
     )
 

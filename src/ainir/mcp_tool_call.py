@@ -114,6 +114,21 @@ _SENSITIVE_VALUE_PATTERNS = (
         r"\s*[:=]\s*[^\s]{8,}",
         re.IGNORECASE,
     ),
+    # A value assigned to a named setting, as in .env files, shell exports, YAML
+    # or JSON, where one part of the name (split on _ . -) is a credential word
+    # (AWS_SECRET_ACCESS_KEY, db.password, auth_token) or the name ends in a
+    # "key" part after another part (STRIPE_KEY, signing-key).  Names are not
+    # split on case, so "max_tokens" or "keyboard" do not match.
+    re.compile(
+        r"(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])*"
+        r"(?:password|passwd|pwd|passphrase|secret|token|apikey|credentials?)"
+        r"(?:[_.-][A-Za-z0-9]+)*[\"']?\s*[:=]\s*[\"']?[^\s\"']{8,}",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])+key[\"']?\s*[:=]\s*[\"']?[^\s\"']{8,}",
+        re.IGNORECASE,
+    ),
 )
 _WINDOWS_RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}

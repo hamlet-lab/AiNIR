@@ -74,6 +74,9 @@ jobs:
           python -m ainir mcp verify-approval "$RUNNER_TEMP/ainir-mcp-draft/approved" --draft "$RUNNER_TEMP/ainir-mcp-draft/draft"
           python -m pytest -q -p no:cacheprovider tests/test_mcp_profile_drafting.py
 
+      - name: MCP attack demo (tricked agent, without and with the proxy)
+        run: python -m ainir demo mcp-attack --out-dir "$RUNNER_TEMP/ainir-mcp-attack" --color never
+
       - name: Release-candidate quick integrity check
         run: python -m ainir conformance release-candidate --mode quick-integrity
 
