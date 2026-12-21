@@ -4,6 +4,12 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 
 ## Unreleased
 
+Nothing yet.
+
+## 1.0.0rc3
+
+Third public release candidate. It adds the MCP proxy path: automatic contract drafting, Ed25519-signed and hash-chained receipts, `ainir mcp proxy` over stdio and Streamable HTTP, signed proxy configuration, and human approval. The release boundary below still applies.
+
 ### Added
 
 - Streamable HTTP for `ainir mcp proxy` (Python: `ainir.mcp_proxy_http`, `ainir.mcp_wire`): `--upstream-url` puts the proxy in front of an HTTP MCP server (headers from environment variables with `--upstream-header NAME=ENV_VAR`; plain `http` only to loopback; the profile's `server_origin` must match the URL), and `--listen [HOST:]PORT` serves Streamable HTTP to the client, in both the session style of the handshake revisions and the stateless `2026-07-28` style. Loopback by default; any other address needs `--http-token-file` and TLS. Every request is checked for path, `Host`, `Origin` and token before its body is read, and `2026-07-28` routing headers must match the body (a mismatch is refused with a receipt). Same gate, approvals, signed configuration (new contract `ainir.mcp-proxy-config.v2` when HTTP settings are present) and receipts as stdio; receipts record the transport.
@@ -45,6 +51,10 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 - removed links to the deleted `docs/public_launch_kit.md` from `README.md`, the docs index, and the GitHub settings guide;
 - `scripts/run_release_candidate_review.py` looked for the Phase 13 reassessment at its pre-archive path.
 - packaged public-demo fixtures are kept byte-for-byte aligned with their repository example sources and guarded by a regression check.
+
+### Release boundary
+
+`1.0.0rc3` is a public release candidate. It is not v1.0 final. AiNIR itself executes no tool: the MCP proxy forwards calls that pass to an unchanged upstream server, which performs them. It does not verify arbitrary AI-generated code and does not replace host authorization, sandboxing, or time-of-use enforcement. See `docs/v1_known_limitations.md` for what the proxy does not do yet.
 
 ## 1.0.0rc2
 

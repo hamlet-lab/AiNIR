@@ -1,10 +1,10 @@
-release_candidate: AiNIR v1.0.0 RC2
-status: rc_candidate_2
+release_candidate: AiNIR v1.0.0 RC3
+status: rc_candidate_3
 python_distribution_name: ainir
-python_distribution_version: 1.0.0rc2
-release_tag: v1.0.0-rc.2
+python_distribution_version: 1.0.0rc3
+release_tag: v1.0.0-rc.3
 npm_metadata_role: private_typescript_compile_fixture
-previous_public_candidate: AiNIR v1.0 RC Candidate Patch 7
+previous_public_candidate: AiNIR v1.0.0 RC2
 not_v1_final: true
 production_runtime_ready: false
 human_external_review: pending
@@ -48,10 +48,11 @@ known_limitations:
   - offline EvidenceProvider candidates are not automatically promoted into the Trust Gate ledger
   - signed-bundle HMAC is a local integrity demo, not public-key issuer attestation
   - no complete enterprise effect taxonomy
-  - migrated replay uses explicit unsigned local-review opt-in; cryptographic signatures are not implemented
+  - migrated replay uses explicit unsigned local-review opt-in; cryptographic migration signatures are not implemented
   - no production registry service, distributed lock, or registry authorization backend
   - no downstream integration implementation
-  - no MCP transport, OAuth, task runtime, elicitation, sampling, multi-round execution, or tool execution
+  - the MCP proxy forwards approved calls over stdio or Streamable HTTP to an unchanged upstream server, which performs the call; AiNIR itself executes no tool
+  - no MCP OAuth (the HTTP listener uses one bearer token), Tasks, elicitation, sampling, or inspection of tool results
   - MCP descriptions and annotations remain untrusted and a passed assessment is not proof of server/tool safety
   - no v1 final stability claim
 required_checks:

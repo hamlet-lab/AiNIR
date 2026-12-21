@@ -1,6 +1,6 @@
 # AiNIR command-line interface
 
-The stable RC2 CLI is organized by purpose. Users do not need to know AiNIR's historical phase numbers.
+The stable RC CLI is organized by purpose. Users do not need to know AiNIR's historical phase numbers.
 
 ## Core commands
 

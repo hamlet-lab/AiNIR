@@ -1,4 +1,4 @@
-# AiNIR public demo RC2 Python constraints.
+# AiNIR public demo RC Python constraints.
 # Used by CI with: pip install -c requirements.lock.txt -e ".[dev]"
 PyYAML==6.0.3
 jsonschema==4.26.0
