@@ -114,6 +114,21 @@ _SENSITIVE_VALUE_PATTERNS = (
         r"\s*[:=]\s*[^\s]{8,}",
         re.IGNORECASE,
     ),
+    # A value assigned to a named setting, as in .env files, shell exports, YAML
+    # or JSON, where one part of the name (split on _ . -) is a credential word
+    # (AWS_SECRET_ACCESS_KEY, db.password, auth_token) or the name ends in a
+    # "key" part after another part (STRIPE_KEY, signing-key).  Names are not
+    # split on case, so "max_tokens" or "keyboard" do not match.
+    re.compile(
+        r"(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])*"
+        r"(?:password|passwd|pwd|passphrase|secret|token|apikey|credentials?)"
+        r"(?:[_.-][A-Za-z0-9]+)*[\"']?\s*[:=]\s*[\"']?[^\s\"']{8,}",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])+key[\"']?\s*[:=]\s*[\"']?[^\s\"']{8,}",
+        re.IGNORECASE,
+    ),
 )
 _WINDOWS_RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
@@ -130,6 +145,8 @@ _PROFILE_POLICY_KEYS = frozenset({
     "unknown_tool", "tool_descriptions_are_evidence", "tool_annotations_are_evidence",
     "model_output_is_evidence", "ainir_executes_actions", "host_executes_actions",
     "raw_credentials_in_arguments", "task_execution", "consent_mode",
+    # Optional: how results are handled (see ainir.mcp_results).
+    "results",
 })
 _PROFILE_TOOL_KEYS = frozenset({
     "name", "server_id", "server_origin", "authorization_audience", "descriptor",
@@ -137,6 +154,8 @@ _PROFILE_TOOL_KEYS = frozenset({
     "capabilities", "risk_class", "mutating", "destructive", "idempotent",
     "resource_bindings", "transaction_required", "rollback_required",
     "max_arguments_bytes", "required_host_checks", "decision_mode",
+    # Optional result rules (see ainir.mcp_results).
+    "result_trust", "max_result_bytes", "result_content_types",
 })
 _RESOURCE_BINDING_KEYS = frozenset({"pointer", "resource_type", "permission"})
 _ENVELOPE_METADATA_KEYS = frozenset({"title", "description_sha256", "annotations", "execution", "client_meta_sha256"})
@@ -170,6 +189,7 @@ _HOST_CONSENT_KEYS = frozenset({
     "decision", "actor_id", "envelope_sha256", "arguments_sha256",
     "requested_resources_sha256", "issued_at", "valid_until", "consent_id",
 })
+_HOST_PROVENANCE_KEYS = frozenset({"untrusted_content_seen", "untrusted_receipt_ids", "first_seen_at"})
 _HOST_TRANSACTION_KEYS = frozenset({
     "transaction_id", "status", "envelope_sha256", "requested_resources_sha256",
     "rollback_available", "rollback_plan_sha256",
@@ -178,6 +198,8 @@ _HOST_CONTEXT_TOP_KEYS = frozenset({
     "kind", "version", "context_id", "context_sha256", "host_id", "actor_id",
     "evaluation_time", "server_binding", "schema_validation", "capability_grants",
     "resource_resolution", "consent", "transaction", "production_runtime_ready",
+    # Optional: whether the session has read untrusted content (results).
+    "provenance",
 })
 _ASSESSMENT_CHECK_KEYS = frozenset({"check", "status", "expected", "actual"})
 _ASSESSMENT_TOP_KEYS = frozenset({
@@ -186,6 +208,8 @@ _ASSESSMENT_TOP_KEYS = frozenset({
     "envelope_id", "envelope_sha256", "context_id", "context_sha256", "tool_name",
     "risk_class", "effects", "capabilities", "checks", "required_host_actions",
     "production_runtime_ready",
+    # Optional: why a call that would pass needs a person instead.
+    "escalation",
 })
 
 
@@ -692,6 +716,10 @@ def validate_mcp_tool_call_profile(profile: LoadedMCPToolCallProfile | Mapping[s
                     checks.append(_check(f"{prefix}.output_schema_sha256_binding", actual_output_hash == output_hash, output_hash, actual_output_hash))
                 except MCPToolCallError as exc:
                     checks.append(_check(f"{prefix}.descriptor_load", False, "safe in-root descriptor", str(exc)))
+    from .mcp_results import result_policy_findings
+
+    for name, ok, expected, actual in result_policy_findings(data):
+        checks.append(_check(name, ok, expected, actual))
     profile_hash = data.get("profile_sha256")
     calculated_profile_hash = sha256_json(mcp_tool_call_profile_projection(data))
     checks.append(_check("profile.profile_sha256", _sha(profile_hash) and profile_hash == calculated_profile_hash, calculated_profile_hash, profile_hash))
@@ -754,6 +782,15 @@ def _normalize_workspace_path(value: str) -> tuple[str | None, str | None]:
     if normalized in {"", "."}:
         return None, "workspace path must identify a resource"
     return normalized, None
+
+
+SENSITIVE_VALUE_PATTERNS = _SENSITIVE_VALUE_PATTERNS
+
+
+def schema_value_findings(value: Any, schema: Mapping[str, Any], *, path: str = "$") -> list[str]:
+    """Findings of ``value`` against a schema in AiNIR's bounded subset (empty means it conforms)."""
+
+    return _schema_value_findings(value, schema, path=path)
 
 
 def _looks_like_sensitive_value(value: str) -> bool:
@@ -1018,6 +1055,7 @@ def build_mcp_host_context(
     transaction_status: str | None = None,
     rollback_available: bool | None = None,
     rollback_plan_sha256: str | None = None,
+    provenance: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     envelope_validation = validate_mcp_tool_call_envelope(envelope)
     if not envelope_validation.valid:
@@ -1080,6 +1118,12 @@ def build_mcp_host_context(
         "transaction": transaction,
         "production_runtime_ready": False,
     }
+    if provenance is not None:
+        context["provenance"] = {
+            "untrusted_content_seen": bool(provenance.get("untrusted_content_seen")),
+            "untrusted_receipt_ids": sorted(set(str(item) for item in provenance.get("untrusted_receipt_ids") or []))[:16],
+            "first_seen_at": None if provenance.get("first_seen_at") is None else normalize_instant(provenance["first_seen_at"]),
+        }
     digest = sha256_json(mcp_host_context_projection(context))
     context["context_sha256"] = digest
     context["context_id"] = "ainir.mcp.context." + digest.removeprefix("sha256:")[:20]
@@ -1161,6 +1205,17 @@ def validate_mcp_host_context(context: Mapping[str, Any]) -> MCPCheckReport:
         checks.append(_check("context.transaction.rollback_available", isinstance(transaction.get("rollback_available"), bool), "boolean", type(transaction.get("rollback_available")).__name__))
         rollback_hash = transaction.get("rollback_plan_sha256")
         checks.append(_check("context.transaction.rollback_plan_sha256", rollback_hash is None or _sha(rollback_hash), "sha256:<64 lowercase hex>|null", rollback_hash))
+    provenance = context.get("provenance")
+    if provenance is not None:
+        checks.append(_check("context.provenance.object", isinstance(provenance, Mapping), "object", type(provenance).__name__))
+        if isinstance(provenance, Mapping):
+            checks.append(_check("context.provenance.unknown_fields", set(provenance) == _HOST_PROVENANCE_KEYS, sorted(_HOST_PROVENANCE_KEYS), sorted(provenance)))
+            seen = provenance.get("untrusted_content_seen")
+            checks.append(_check("context.provenance.untrusted_content_seen", isinstance(seen, bool), "boolean", type(seen).__name__))
+            ids = provenance.get("untrusted_receipt_ids")
+            checks.append(_check("context.provenance.untrusted_receipt_ids", _unique_safe_strings(ids, allow_empty=True) and (bool(ids) == (seen is True)), "receipt ids, present exactly when untrusted content was seen", ids))
+            first = provenance.get("first_seen_at")
+            checks.append(_check("context.provenance.first_seen_at", (first is None) == (seen is not True) and (first is None or _parse_instant(first) is not None), "timestamp when untrusted content was seen, else null", first))
     checks.append(_check("context.production_runtime_ready", context.get("production_runtime_ready") is False, False, context.get("production_runtime_ready")))
     valid = all(item["status"] == "passed" for item in checks)
     return MCPCheckReport(
@@ -1293,6 +1348,21 @@ def assess_mcp_tool_call(
         status = "review_required"
     else:
         status = "passed"
+    escalation: dict[str, Any] | None = None
+    provenance = host_context.get("provenance") if isinstance(host_context.get("provenance"), Mapping) else None
+    if provenance is not None and provenance.get("untrusted_content_seen") is True:
+        from .mcp_results import followup_escalates, result_policy
+
+        if followup_escalates(tool, result_policy(profile.data)):
+            # The session has read content someone else may have written; a
+            # call that changes something now needs a person, whatever the
+            # contract's decision mode.
+            escalation = {
+                "reason": "provenance.untrusted_content",
+                "untrusted_receipt_ids": list(provenance.get("untrusted_receipt_ids") or []),
+            }
+            if status == "passed":
+                status = "review_required"
     if status == "passed":
         required_host_actions = list(MCP_PASSED_HOST_ACTIONS)
     elif status == "review_required":
@@ -1319,6 +1389,8 @@ def assess_mcp_tool_call(
         "required_host_actions": required_host_actions,
         "production_runtime_ready": False,
     }
+    if escalation is not None:
+        assessment["escalation"] = escalation
     digest = sha256_json(mcp_tool_call_assessment_projection(assessment))
     assessment["assessment_sha256"] = digest
     assessment["assessment_id"] = "ainir.mcp.assessment." + digest.removeprefix("sha256:")[:20]

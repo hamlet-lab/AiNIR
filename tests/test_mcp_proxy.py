@@ -22,6 +22,7 @@ import jsonschema
 import pytest
 
 from ainir.mcp_call_receipts import (
+    load_mcp_call_decisions,
     MCPCallReceiptLog,
     load_mcp_call_receipts,
     replay_mcp_call_receipts,
@@ -174,7 +175,7 @@ def test_allowed_calls_reach_the_server_and_risky_ones_never_do(approved: Path, 
     code, stderr = session.close()
     assert code == 0, stderr
 
-    receipts = load_mcp_call_receipts(work / "receipts")
+    receipts = load_mcp_call_decisions(work / "receipts")
     assert [r["decision"] for r in receipts] == ["passed", "passed", "refused", "refused", "invalid", "passed"]
     assert [r["forwarded"] for r in receipts] == [True, True, False, False, False, True]
     snapshot = receipts[-1]["proxy_transaction"]

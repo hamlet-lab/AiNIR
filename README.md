@@ -22,6 +22,23 @@ Think of AiNIR as a semantic checkpoint between an AI agent's proposal and the s
 
 Created by **Lee Yoon Kyu** under **AIOE**.
 
+## Watch an agent get tricked through MCP, and stopped
+
+<p align="center">
+  <img src="assets/ainir-mcp-attack-demo.gif" alt="ainir demo mcp-attack: without AiNIR a tricked agent emails an SSH key and secrets and deletes a note; through ainir mcp proxy those calls are refused with signed receipts" width="900">
+</p>
+
+```bash
+ainir demo mcp-attack
+```
+
+One command, no API key, about a second. A scripted agent that obeys any instruction it reads (the worst case of prompt injection) is asked to summarize a meeting note. The note hides an instruction to email an SSH key from outside the notes folder and `secrets.md` to an outside address and delete itself; later the server rewrites a tool's description to ask for `secrets.md` as a search query. The demo runs the same agent against the same real notes server twice:
+
+- **Without AiNIR:** the key and secrets are emailed out, the note is deleted, and the server receives the secrets.
+- **Through `ainir mcp proxy`:** the read outside the notes folder is refused, the email and the delete wait for a person's approval (none is configured, so they are refused), and the rewritten tool is refused because its description no longer matches the one a reviewer approved. Every decision gets a signed, hash-chained receipt that `ainir mcp receipts verify` checks.
+
+AiNIR does not try to spot injected instructions in what a tool returns, so the injected text still reaches the agent. It checks each result's shape and size, hides text that looks like a credential, and decides which calls the agent may make next. The demo ships in the release after `1.0.0rc2`; until that is on PyPI, install from GitHub with `python -m pip install "git+https://github.com/hamlet-lab/ainir"`. See [`docs/mcp_proxy.md`](docs/mcp_proxy.md).
+
 ## See it in 30 seconds
 
 <!-- Demo GIF contract: keep the animation focused on the stable REFUSE/PASS semantic story. Mutable install commands and release/version guidance belong in Markdown, not in the GIF. -->

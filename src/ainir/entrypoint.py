@@ -23,6 +23,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = list(argv) if argv is not None else sys.argv[1:]
     if not args or args[0] != "demo":
         return cli_main(args)
+    if len(args) > 1 and args[1] == "mcp-attack":
+        return cli_main(args)
 
     if _has_examples_override(args) or _repository_examples_available():
         return cli_main(args)

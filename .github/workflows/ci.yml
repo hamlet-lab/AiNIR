@@ -74,6 +74,9 @@ jobs:
           python -m ainir mcp verify-approval "$RUNNER_TEMP/ainir-mcp-draft/approved" --draft "$RUNNER_TEMP/ainir-mcp-draft/draft"
           python -m pytest -q -p no:cacheprovider tests/test_mcp_profile_drafting.py
 
+      - name: MCP attack demo (tricked agent, without and with the proxy)
+        run: python -m ainir demo mcp-attack --out-dir "$RUNNER_TEMP/ainir-mcp-attack" --color never
+
       - name: Release-candidate quick integrity check
         run: python -m ainir conformance release-candidate --mode quick-integrity
 
@@ -180,7 +183,7 @@ jobs:
       - name: Drive the proxy with the official Python and TypeScript MCP clients (stdio and Streamable HTTP)
         env:
           AINIR_REQUIRE_REAL_CLIENTS: '1'
-        run: python -m pytest -q -p no:cacheprovider -rs tests/test_mcp_real_clients.py tests/test_mcp_proxy_http.py
+        run: python -m pytest -q -p no:cacheprovider -rs tests/test_mcp_real_clients.py tests/test_mcp_proxy_http.py tests/test_mcp_oauth.py tests/test_mcp_results.py tests/test_mcp_desktop.py
 
   separate-os-user:
     name: separate-os-user-setup
@@ -199,4 +202,23 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -c requirements.lock.txt -e .
       - name: Build the documented proxy-user setup with real OS users and attack it as the agent
+        run: sudo "$(command -v python)" scripts/check_separate_os_user.py
+
+  separate-os-user-macos:
+    name: separate-os-user-setup-macos
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: requirements.lock.txt
+      - name: Install package with locked constraints
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -c requirements.lock.txt -e .
+      - name: Build the documented proxy-user setup with real macOS users (dscl) and attack it as the agent
         run: sudo "$(command -v python)" scripts/check_separate_os_user.py

@@ -175,6 +175,17 @@ def _add_http_proxy_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--tls-key", default=None, help="TLS private key (PEM, private file)")
     parser.add_argument("--allowed-origin", action="append", default=None, help="browser Origin allowed to call the proxy (repeatable; default: the proxy's own address)")
     parser.add_argument("--allowed-host", action="append", default=None, help="Host header the proxy answers to (repeatable; default: the address it listens on)")
+    parser.add_argument("--oauth-issuer", default=None, help="require OAuth access tokens (JWT, RFC 9068) from this authorization server on the listener (MCP authorization spec)")
+    parser.add_argument("--oauth-resource", default=None, help="this proxy's public URL, the audience tokens must name (default: the listen URL)")
+    parser.add_argument("--oauth-jwks-uri", default=None, help="the authorization server's JWKS URL (default: from its metadata)")
+    parser.add_argument("--oauth-jwks-file", default=None, help="a pinned JWKS file instead of fetching keys")
+    parser.add_argument("--oauth-scope", action="append", default=None, help="scope every token must carry (repeatable)")
+    parser.add_argument("--oauth-accept-jwt-typ", action="store_true", help="also accept tokens with typ JWT instead of at+jwt (for authorization servers that do not set it)")
+    parser.add_argument("--upstream-oauth-issuer", default=None, help="get the proxy's own token for the HTTP upstream from this authorization server (client-credentials grant)")
+    parser.add_argument("--upstream-oauth-token-endpoint", default=None, help="the token endpoint (default: from the issuer's metadata)")
+    parser.add_argument("--upstream-oauth-client-id", default=None, help="the proxy's OAuth client id at the upstream's authorization server")
+    parser.add_argument("--upstream-oauth-client-secret-file", default=None, help="private file holding the proxy's client secret")
+    parser.add_argument("--upstream-oauth-scope", action="append", default=None, help="scope to ask for (repeatable)")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -453,6 +464,22 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_transactions_rollback = mcp_transactions_sub.add_parser("rollback", help="restore the files a call changed")
     mcp_transactions_rollback.add_argument("snapshot_id")
     mcp_transactions_rollback.add_argument("--workspace-root", required=True)
+    mcp_desktop_config = mcp_sub.add_parser("desktop-config", help="add the proxy to a desktop MCP app's configuration (Claude Desktop, Cursor, VS Code, Claude Code)")
+    mcp_desktop_config.add_argument("--app", required=True, choices=["claude-desktop", "cursor", "vscode", "claude-code"])
+    mcp_desktop_config.add_argument("--name", required=True, help="the server's name in the app")
+    mcp_desktop_config.add_argument("--config", default=None, help="signed proxy configuration the app should start the proxy with")
+    mcp_desktop_config.add_argument("--trust", default=None, help="trust file (default: ~/.ainir/trusted_config_signers.json)")
+    mcp_desktop_config.add_argument("--run-as", default=None, help="separate-user setup: the proxy user the app starts the wrapper as (with --wrapper)")
+    mcp_desktop_config.add_argument("--wrapper", default=None, help="separate-user setup: the root-owned wrapper script from the docs")
+    mcp_desktop_config.add_argument("--app-config", default=None, help="the app's configuration file (default: where the app keeps it)")
+    mcp_desktop_config.add_argument("--write", action="store_true", help="write the entry into the app's file (other servers are kept; the old file is saved as .bak)")
+    mcp_doctor = mcp_sub.add_parser("doctor", help="start a desktop app's server entry exactly as the app would and check it speaks MCP")
+    mcp_doctor.add_argument("--app", required=True, choices=["claude-desktop", "cursor", "vscode", "claude-code"])
+    mcp_doctor.add_argument("--name", required=True, help="the server's name in the app")
+    mcp_doctor.add_argument("--app-config", default=None, help="the app's configuration file (default: where the app keeps it)")
+    mcp_doctor.add_argument("--call", default=None, metavar="TOOL", help="also make one tools/call (it goes through the proxy's gate like any other)")
+    mcp_doctor.add_argument("--arguments", default="{}", help="JSON arguments for --call")
+    mcp_doctor.add_argument("--json", action="store_true")
     mcp_receipts = mcp_sub.add_parser("receipts", help="verify or replay MCP proxy decision receipts")
     mcp_receipts_sub = mcp_receipts.add_subparsers(dest="mcp_receipts_command", required=True)
     mcp_receipts_verify = mcp_receipts_sub.add_parser("verify", help="check signatures, self-hashes and the hash chain of a receipt log")
@@ -584,9 +611,20 @@ def _build_parser() -> argparse.ArgumentParser:
     lower.add_argument("--out-dir", default="out")
     _add_env_argument(lower)
 
-    demo = sub.add_parser("demo", help="run all public demo examples")
+    demo = sub.add_parser(
+        "demo",
+        help="run the public demo examples, or 'ainir demo mcp-attack' for an agent tricked through MCP",
+    )
+    demo.add_argument(
+        "scenario",
+        nargs="?",
+        choices=["workflows", "mcp-attack"],
+        default="workflows",
+        help="workflows (default): the bundled workflow drafts; mcp-attack: the same tricked agent without and with 'ainir mcp proxy'",
+    )
     demo.add_argument("--examples-dir", default="examples")
-    demo.add_argument("--out-dir", default=ainir_temp_str("ainir_demo_results"))
+    demo.add_argument("--out-dir", default=None, help="where results go (default: a folder in the system temp directory)")
+    demo.add_argument("--color", choices=["auto", "always", "never"], default="auto", help="mcp-attack output colour")
     _add_env_argument(demo)
     return parser
 
@@ -797,6 +835,9 @@ _PROXY_FLAG_DEFAULTS = {
     "approval_ttl": 600, "transactions_dir": None, "no_transactions": False,
     "upstream_url": None, "upstream_header": None, "listen": None, "listen_path": None, "http_token_file": None,
     "tls_cert": None, "tls_key": None, "allowed_origin": None, "allowed_host": None,
+    "oauth_issuer": None, "oauth_resource": None, "oauth_jwks_uri": None, "oauth_jwks_file": None, "oauth_scope": None,
+    "oauth_accept_jwt_typ": False, "upstream_oauth_issuer": None, "upstream_oauth_token_endpoint": None,
+    "upstream_oauth_client_id": None, "upstream_oauth_client_secret_file": None, "upstream_oauth_scope": None,
 }
 
 
@@ -831,6 +872,39 @@ def _http_listen_from_args(args: argparse.Namespace) -> dict[str, Any] | None:
     }
 
 
+def _http_oauth_from_args(args: argparse.Namespace) -> dict[str, Any] | None:
+    named = [args.oauth_resource, args.oauth_jwks_uri, args.oauth_jwks_file, args.oauth_scope, args.oauth_accept_jwt_typ]
+    if args.oauth_issuer is None:
+        if any(named):
+            raise ValueError("--oauth-resource, --oauth-jwks-uri, --oauth-jwks-file, --oauth-scope and --oauth-accept-jwt-typ need --oauth-issuer")
+        return None
+    if args.listen is None:
+        raise ValueError("--oauth-issuer needs --listen (OAuth protects the proxy's HTTP listener)")
+    return {
+        "issuer": args.oauth_issuer,
+        "resource": args.oauth_resource,
+        "jwks_uri": args.oauth_jwks_uri,
+        "jwks_file": args.oauth_jwks_file,
+        "required_scopes": list(args.oauth_scope or []),
+        "accept_jwt_typ": bool(args.oauth_accept_jwt_typ),
+    }
+
+
+def _upstream_oauth_from_args(args: argparse.Namespace) -> dict[str, Any] | None:
+    named = [args.upstream_oauth_issuer, args.upstream_oauth_token_endpoint, args.upstream_oauth_client_id, args.upstream_oauth_client_secret_file, args.upstream_oauth_scope]
+    if not any(named):
+        return None
+    if not args.upstream_url:
+        raise ValueError("the --upstream-oauth-* settings need --upstream-url")
+    return {
+        "issuer": args.upstream_oauth_issuer,
+        "token_endpoint": args.upstream_oauth_token_endpoint,
+        "client_id": args.upstream_oauth_client_id,
+        "client_secret_file": args.upstream_oauth_client_secret_file,
+        "scopes": list(args.upstream_oauth_scope or []),
+    }
+
+
 def _exit_past_blocked_stdin(code: int) -> None:
     """Leave now if a thread is still blocked reading the client's stdin.
 
@@ -857,18 +931,38 @@ def _serve_proxy(
     upstream_headers_env: Mapping[str, str],
     http_listen: Mapping[str, Any] | None,
     refusal_format: str,
+    http_oauth: Mapping[str, Any] | None = None,
+    upstream_oauth: Mapping[str, Any] | None = None,
 ) -> int:
     """Run the proxy over stdio or HTTP once the policy is built."""
 
+    from .mcp_oauth import ClientCredentialsToken, MCPOAuthError, build_resource_server
     from .mcp_proxy import MCPProxyError, StdioMCPProxy, StdioUpstream
+    from .mcp_proxy_config import private_path_problems
     from .mcp_proxy_http import HTTPListenSettings, HTTPUpstream, MCPProxyHTTPServer, load_token_file, read_header_env
 
     try:
+        token_source = None
+        if upstream_oauth is not None:
+            problems = private_path_problems(str(upstream_oauth["client_secret_file"]), label="upstream OAuth client secret", secret=True)
+            if problems:
+                raise ValueError("; ".join(problems))
+            secret = Path(str(upstream_oauth["client_secret_file"])).read_text(encoding="utf-8").strip()
+            if not secret:
+                raise ValueError("the upstream OAuth client secret file is empty")
+            token_source = ClientCredentialsToken(
+                issuer=upstream_oauth.get("issuer"),
+                token_endpoint=upstream_oauth.get("token_endpoint"),
+                client_id=str(upstream_oauth["client_id"]),
+                client_secret=secret,
+                resource=str(upstream_oauth.get("resource") or upstream_url),
+                scopes=list(upstream_oauth.get("scopes") or []),
+            )
         if upstream_url:
             headers = read_header_env(upstream_headers_env)
 
             def factory() -> Any:
-                return HTTPUpstream(upstream_url, headers=headers)
+                return HTTPUpstream(upstream_url, headers=headers, token_source=token_source)
         else:
             def factory() -> Any:
                 return StdioUpstream(upstream_command)
@@ -877,6 +971,7 @@ def _serve_proxy(
             _exit_past_blocked_stdin(code)
             return code
         token = load_token_file(str(http_listen["token_file"])) if http_listen.get("token_file") else None
+        oauth = build_resource_server(http_oauth) if http_oauth is not None else None
         settings = HTTPListenSettings(
             host=str(http_listen["host"]),
             port=int(http_listen["port"]),
@@ -886,18 +981,22 @@ def _serve_proxy(
             tls_key=http_listen.get("tls_key_file"),
             allowed_origins=tuple(http_listen.get("allowed_origins") or ()),
             allowed_hosts=tuple(http_listen.get("allowed_hosts") or ()),
+            oauth=oauth,
         )
         server = MCPProxyHTTPServer(policy, factory, settings, refusal_format=refusal_format)
-        print(
-            f"[ainir proxy] serving MCP over HTTP at {server.url}" + (" (bearer token required)" if token else " (this machine only, no token)"),
-            file=sys.stderr,
-        )
+        if oauth is not None:
+            how = f" (OAuth access tokens from {oauth.issuer} for {oauth.resource} required; metadata at {oauth.metadata_url()})"
+        elif token:
+            how = " (bearer token required)"
+        else:
+            how = " (this machine only, no token)"
+        print(f"[ainir proxy] serving MCP over HTTP at {server.url}{how}", file=sys.stderr)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         return 0
-    except (MCPProxyError, OSError, ValueError) as exc:
+    except (MCPProxyError, MCPOAuthError, OSError, ValueError) as exc:
         print(f"[ainir proxy] stopped: {exc}", file=sys.stderr)
         return 2
 
@@ -958,6 +1057,8 @@ def _run_mcp_proxy_signed(args: argparse.Namespace) -> int:
         upstream_headers_env=dict(trusted.config.get("upstream_headers_env") or {}),
         http_listen=trusted.config.get("http_listen"),
         refusal_format=str(trusted.config["refusal_format"]),
+        http_oauth=trusted.config.get("http_oauth"),
+        upstream_oauth=trusted.config.get("upstream_oauth"),
     )
 
 
@@ -1015,6 +1116,18 @@ def _run_mcp_proxy(args: argparse.Namespace) -> int:
         )
         header_specs = _header_env_specs(args.upstream_header)
         http_listen = _http_listen_from_args(args)
+        http_oauth = _http_oauth_from_args(args)
+        upstream_oauth = _upstream_oauth_from_args(args)
+        if http_oauth is not None or upstream_oauth is not None:
+            # The same normalisation and checks as a signed configuration.
+            from .mcp_proxy_config import _normalized_http_oauth, _normalized_listen, _normalized_upstream_oauth
+
+            if http_oauth is not None:
+                assert http_listen is not None
+                http_listen = _normalized_listen(http_listen, oauth=True)
+                http_oauth = _normalized_http_oauth(http_oauth, http_listen)
+            if upstream_oauth is not None:
+                upstream_oauth = _normalized_upstream_oauth(upstream_oauth, str(args.upstream_url))
     except (MCPProxyError, MCPCallReceiptError, SigningError, OSError, ValueError) as exc:
         print(f"[ainir proxy] cannot start: {exc}", file=sys.stderr)
         return 2
@@ -1033,7 +1146,56 @@ def _run_mcp_proxy(args: argparse.Namespace) -> int:
         upstream_headers_env=header_specs,
         http_listen=http_listen,
         refusal_format=args.refusal_format,
+        http_oauth=http_oauth,
+        upstream_oauth=upstream_oauth,
     )
+
+
+def _run_mcp_desktop(args: argparse.Namespace) -> int:
+    from .mcp_desktop import APPS, MCPDesktopError, default_config_path, doctor, server_entry, write_entry
+
+    try:
+        if args.mcp_command == "desktop-config":
+            trust = args.trust
+            if args.config and trust is None:
+                from .mcp_proxy_config import default_trust_file
+
+                trust = str(default_trust_file())
+            entry = server_entry(args.app, config=args.config, trust=trust, run_as=args.run_as, wrapper=args.wrapper)
+            key = APPS[args.app]["key"]
+            if args.write:
+                target = write_entry(args.app, args.name, entry, args.app_config)
+                print(f"wrote {args.name!r} into {target}; restart {APPS[args.app]['label']} and check it with:")
+                print(f"  ainir mcp doctor --app {args.app} --name {args.name}" + (f" --app-config {target}" if args.app_config else ""))
+            else:
+                target = Path(args.app_config) if args.app_config else default_config_path(args.app)
+                print(f"# add this to {target} (or run again with --write):")
+                print(json.dumps({key: {args.name: entry}}, indent=2, ensure_ascii=False))
+            return 0
+        call = None
+        if args.call:
+            call = (args.call, json.loads(args.arguments))
+        report = doctor(args.app, args.name, path=args.app_config, call=call)
+    except (MCPDesktopError, json.JSONDecodeError, OSError) as exc:
+        print(f"[failed] {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report.as_dict(), indent=2, ensure_ascii=False))
+    else:
+        print(f"mcp_doctor: {'passed' if report.ok else 'failed'}")
+        print(f"entry:    {report.config_path}")
+        print(f"command:  {' '.join(report.command)}")
+        if report.server_info:
+            print(f"server:   {report.server_info.get('name')} {report.server_info.get('version', '')} (MCP {report.protocol_version})")
+        if report.tools:
+            print(f"tools:    {len(report.tools)}: {', '.join(report.tools)}")
+        if report.call is not None:
+            print(f"call:     {json.dumps(report.call, ensure_ascii=False)[:400]}")
+        for finding in report.findings:
+            print(f"[note] {finding}")
+        for line in report.proxy_log:
+            print(f"  | {line}")
+    return 0 if report.ok else 1
 
 
 def _run_mcp_proxy_config(args: argparse.Namespace) -> int:
@@ -1103,6 +1265,8 @@ def _run_mcp_proxy_config(args: argparse.Namespace) -> int:
             upstream_url=args.upstream_url,
             upstream_headers_env=_header_env_specs(args.upstream_header),
             http_listen=_http_listen_from_args(args),
+            http_oauth=_http_oauth_from_args(args),
+            upstream_oauth=_upstream_oauth_from_args(args),
         )
         if config["approvers"] and not 0 <= config["approval_wait"] < config["approval_ttl"]:
             raise MCPProxyConfigError("--approval-wait must be >= 0 and shorter than --approval-ttl")
@@ -1145,6 +1309,8 @@ def _run_mcp_receipts(args: argparse.Namespace) -> int:
             else:
                 print(f"mcp_receipts_verify: {report['overall_status']}")
                 print(f"receipts: {report['receipt_count']}  decisions: " + (", ".join(f"{k}={v}" for k, v in sorted(report['decisions'].items())) or "none"))
+                if report.get("result_actions"):
+                    print("results: " + ", ".join(f"{k}={v}" for k, v in sorted(report["result_actions"].items())))
                 print(f"signed_by: {', '.join(report['signer_key_ids']) or 'none'}{' (trusted)' if trusted and report['overall_status'] == 'passed' else ''}")
                 for failure in report["failures"]:
                     print(f"[failed] #{failure.get('index')} {failure.get('check')}: {failure.get('detail')}")
@@ -1175,6 +1341,8 @@ def _approval_lines(request: Mapping[str, Any], status: str | None = None) -> li
         if isinstance(item, Mapping):
             lines.append(f"resource:  {item.get('permission')} {item.get('resource_type')} {item.get('value')}")
     lines.append(f"undo:      {display.get('undo')}")
+    if display.get("why_review"):
+        lines.append(f"why:       {display.get('why_review')}")
     lines.append(f"open:      {request.get('created_at')} -> {request.get('expires_at')}")
     return lines
 
@@ -1733,6 +1901,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "mcp" and args.mcp_command == "transactions":
         return _run_mcp_transactions(args)
 
+    if args.command == "mcp" and args.mcp_command in {"desktop-config", "doctor"}:
+        return _run_mcp_desktop(args)
     if args.command == "mcp" and args.mcp_command == "receipts":
         return _run_mcp_receipts(args)
 
@@ -2223,6 +2393,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "demo":
+        if args.scenario == "mcp-attack":
+            from .mcp_attack_demo import run_mcp_attack_demo
+
+            return run_mcp_attack_demo(Path(args.out_dir or ainir_temp_str("ainir_mcp_attack_demo")), color=args.color)
+        if args.out_dir is None:
+            args.out_dir = ainir_temp_str("ainir_demo_results")
         context = TrustedExecutionContext.from_environment(args.env, source="cli", purpose="demo")
         return _run_demo(Path(args.examples_dir), Path(args.out_dir), context)
 

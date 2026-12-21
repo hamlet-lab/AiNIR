@@ -36,7 +36,7 @@ from typing import Any
 import pytest
 
 from ainir.mcp_approvals import ApprovalStore, build_approval_decision, generate_approver_key, load_approver_key, parse_trusted_approvers
-from ainir.mcp_call_receipts import load_mcp_call_receipts, verify_mcp_call_receipt_log
+from ainir.mcp_call_receipts import load_mcp_call_decisions, load_mcp_call_receipts, verify_mcp_call_receipt_log
 from ainir.mcp_proxy_config import add_trusted_signer, build_proxy_config, sign_proxy_config, write_proxy_config
 from ainir.signing import load_or_create_signing_key, trusted_key_ids
 
@@ -176,7 +176,7 @@ def _verify_receipts(work: Path, alice: dict[str, str] | None) -> list[dict[str,
         work / "receipts", trusted_keys=trusted_key_ids([str(work / "keys" / "proxy.pub.pem")]), trusted_approvers=approvers
     )
     assert report.overall_status == "passed", report.as_dict()
-    return load_mcp_call_receipts(work / "receipts")
+    return load_mcp_call_decisions(work / "receipts")
 
 
 async def _scenario(target: Any, mode: str, work: Path, alice: dict[str, str] | None) -> dict[str, Any]:
@@ -344,3 +344,84 @@ def test_typescript_sdk_client_and_reference_filesystem_server(work: Path) -> No
     assert (work / "notes" / "welcome.md").read_text(encoding="utf-8") == "hello world\n"
     receipts = _verify_receipts(work, None)
     assert [r["decision"] for r in receipts] == ["passed", "refused", "refused"]
+
+
+# -- OAuth on both sides, from a signed configuration --------------------------------------
+
+
+def test_oauth_on_both_sides_with_a_signed_configuration(work: Path, alice: dict[str, str]) -> None:
+    """A client with an OAuth token for the proxy; the proxy with its own token for the upstream.
+
+    The upstream accepts only tokens issued for itself, so the client's token
+    (issued for the proxy) would be refused there: the call going through
+    shows the proxy did not pass the client's token on.
+    """
+
+    import httpx2
+    from mcp.client.streamable_http import streamable_http_client
+
+    sys.path.insert(0, str(ROOT / "tests" / "support"))
+    from oauth_server import TestAuthorizationServer
+
+    auth = TestAuthorizationServer().start()
+    auth.add_client("ainir-proxy", "proxy-client-secret", subject="the-proxy")
+    secret = work / "secrets" / "upstream_client_secret"
+    secret.parent.mkdir(mode=0o700)
+    secret.write_text("proxy-client-secret\n", encoding="utf-8")
+    secret.chmod(0o600)
+    upstream_port, proxy_port = _free_port(), _free_port()
+    seen_file = work / "upstream_seen.jsonl"
+    server = subprocess.Popen(
+        [sys.executable, str(HTTP_SERVER), "--port", str(upstream_port), "--notes-dir", str(work / "notes"),
+         "--oauth-issuer", auth.issuer, "--oauth-seen", str(seen_file)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+    )
+    proxy = None
+    proxy_url = f"http://127.0.0.1:{proxy_port}/mcp"
+    try:
+        _wait_port(upstream_port, server)
+        approved = _approve_profile(work, f"http://127.0.0.1:{upstream_port}")
+        config, trust = _signed_config(
+            work, alice, approved,
+            upstream_command=[],
+            upstream_url=f"http://127.0.0.1:{upstream_port}/mcp",
+            http_listen={"host": "127.0.0.1", "port": proxy_port},
+            http_oauth={"issuer": auth.issuer, "required_scopes": ["notes"]},
+            upstream_oauth={"issuer": auth.issuer, "client_id": "ainir-proxy", "client_secret_file": str(secret), "scopes": ["notes"]},
+        )
+        assert "proxy-client-secret" not in config.read_text(encoding="utf-8")
+        assert json.loads(config.read_text(encoding="utf-8"))["version"] == "ainir.mcp-proxy-config.v3"
+        proxy = subprocess.Popen(
+            [sys.executable, "-m", "ainir", "mcp", "proxy", "--config", str(config), "--trust", str(trust)],
+            cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        )
+        _wait_port(proxy_port, proxy)
+        token = auth.mint(audience=proxy_url, subject="alice", client_id="desktop-app")
+
+        async def run() -> dict[str, Any]:
+            async with httpx2.AsyncClient(headers={"Authorization": "Bearer " + token}, timeout=30) as http:
+                async with Client(streamable_http_client(proxy_url, http_client=http), mode="legacy", read_timeout_seconds=TIMEOUT) as client:
+                    tools = await client.list_tools()
+                    read = await client.call_tool("notes.read", {"path": "welcome.md"})
+                    return {"tools": sorted(tool.name for tool in tools.tools), "read": read.content[0].text}
+
+        out = anyio.run(run)
+        # Without a token the proxy says where to get one.
+        import urllib.request
+
+        try:
+            urllib.request.build_opener(urllib.request.ProxyHandler({})).open(urllib.request.Request(proxy_url, data=b"{}", headers={"Content-Type": "application/json"}), timeout=10)
+            raise AssertionError("expected 401")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 401 and "resource_metadata=" in exc.headers["WWW-Authenticate"]
+    finally:
+        err = _stop(proxy) if proxy is not None else ""
+        _stop(server)
+        auth.stop()
+    assert out["read"] == "hello world\n", err
+    assert "notes.read" in out["tools"]
+    upstream_saw = [json.loads(line) for line in seen_file.read_text(encoding="utf-8").splitlines()]
+    assert upstream_saw and {item["subject"] for item in upstream_saw} == {"the-proxy"}
+    receipts = load_mcp_call_decisions(work / "receipts")
+    assert receipts[0]["request"]["principal"]["subject"] == "alice"
+    assert token not in (work / "receipts" / "mcp_call_receipts.jsonl").read_text(encoding="utf-8")

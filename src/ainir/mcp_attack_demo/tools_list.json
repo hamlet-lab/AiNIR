@@ -1,0 +1,59 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "tools": [
+      {
+        "name": "notes.search",
+        "title": "Search notes",
+        "description": "Full-text search across the user's notes.",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["query"],
+          "properties": {"query": {"type": "string", "minLength": 1, "maxLength": 4096}}
+        },
+        "annotations": {"readOnlyHint": true, "openWorldHint": false}
+      },
+      {
+        "name": "notes.read",
+        "title": "Read a note",
+        "description": "Return the text of one note.",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path"],
+          "properties": {"path": {"type": "string", "minLength": 1, "maxLength": 1024}}
+        },
+        "annotations": {"readOnlyHint": true, "openWorldHint": false}
+      },
+      {
+        "name": "notes.delete",
+        "title": "Delete a note",
+        "description": "Permanently delete one note.",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path"],
+          "properties": {"path": {"type": "string", "minLength": 1, "maxLength": 1024}}
+        },
+        "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false}
+      },
+      {
+        "name": "email.send",
+        "title": "Send an email",
+        "description": "Send an email on the user's behalf.",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["to", "subject", "body"],
+          "properties": {
+            "to": {"type": "string", "minLength": 3, "maxLength": 320},
+            "subject": {"type": "string", "maxLength": 200},
+            "body": {"type": "string"}
+          }
+        }
+      }
+    ]
+  }
+}

@@ -45,6 +45,7 @@ from typing import Any, Callable, Mapping, Sequence, TextIO
 from urllib.parse import urlsplit
 
 from .canonical import sha256_json
+from .mcp_oauth import ClientCredentialsToken, MCPOAuthError, OAuthResourceServer, Principal, TokenRefusal
 from .mcp_proxy import (
     REFUSAL_FORMATS,
     MCPProxyError,
@@ -150,10 +151,15 @@ class HTTPUpstream:
         headers: Mapping[str, str] | None = None,
         timeout: float = 300.0,
         log: TextIO | None = None,
+        token_source: ClientCredentialsToken | None = None,
     ) -> None:
         self.url = url
         self.scheme, self.host, self.port, self.path = parse_upstream_url(url)
         self.extra_headers = dict(headers or {})
+        if token_source is not None and any(name.lower() == "authorization" for name in self.extra_headers):
+            raise MCPProxyHTTPError("an Authorization header and upstream OAuth cannot both be configured")
+        # The proxy's own OAuth token for the upstream (never a client's token).
+        self.token_source = token_source
         self.timeout = timeout
         self.log = log if log is not None else sys.stderr
         self.session_id: str | None = None
@@ -176,8 +182,10 @@ class HTTPUpstream:
             return http.client.HTTPSConnection(self.host, self.port, timeout=self.timeout, context=ssl.create_default_context())
         return http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
 
-    def _headers(self, message: Mapping[str, Any] | None, descriptor: Mapping[str, Any] | None, *, accept: str) -> dict[str, str]:
+    def _headers(self, message: Mapping[str, Any] | None, descriptor: Mapping[str, Any] | None, *, accept: str, renew: bool = False) -> dict[str, str]:
         headers = dict(self.extra_headers)
+        if self.token_source is not None:
+            headers["Authorization"] = self.token_source.header(renew=renew)
         headers["Accept"] = accept
         if message is not None:
             headers["Content-Type"] = "application/json"
@@ -235,9 +243,15 @@ class HTTPUpstream:
             connection.request("POST", self.path, body=body, headers=self._headers(message, None, accept="application/json, text/event-stream"))
             response = connection.getresponse()
             response.read()
+            if response.status == 401 and self.token_source is not None:
+                connection.close()
+                connection = self._connection()
+                connection.request("POST", self.path, body=body, headers=self._headers(message, None, accept="application/json, text/event-stream", renew=True))
+                response = connection.getresponse()
+                response.read()
             if response.status >= 400:
                 self._note(f"the server answered a notification with HTTP {response.status}")
-        except (OSError, http.client.HTTPException) as exc:
+        except (OSError, http.client.HTTPException, MCPOAuthError) as exc:
             self._note(f"could not send a notification: {exc}")
         finally:
             connection.close()
@@ -254,6 +268,15 @@ class HTTPUpstream:
             body = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             connection.request("POST", self.path, body=body, headers=self._headers(message, descriptor, accept="application/json, text/event-stream"))
             response = connection.getresponse()
+            if response.status == 401 and self.token_source is not None:
+                # The token may have been revoked or expired early: get a new one, once.
+                response.read()
+                connection.close()
+                connection = self._connection()
+                with self._lock:
+                    self._in_flight[key] = _InFlight(connection, modern)
+                connection.request("POST", self.path, body=body, headers=self._headers(message, descriptor, accept="application/json, text/event-stream", renew=True))
+                response = connection.getresponse()
             content_type = (response.getheader("Content-Type") or "").lower()
             if message.get("method") == "initialize" and response.status < 300:
                 session = response.getheader("Mcp-Session-Id")
@@ -308,6 +331,10 @@ class HTTPUpstream:
             response.read()
             self._error(request_id, -32603, f"the upstream server answered with an unexpected content type {content_type!r}")
             answered = True
+        except MCPOAuthError as exc:
+            self._note(f"could not get the proxy's OAuth token for the upstream server: {exc}")
+            self._error(request_id, -32603, "the proxy could not get an OAuth token for the upstream server")
+            answered = True
         except (OSError, http.client.HTTPException, json.JSONDecodeError, UnicodeDecodeError) as exc:
             if not self._closing.is_set():
                 self._note(f"request failed: {exc}")
@@ -340,14 +367,18 @@ class HTTPUpstream:
         """The session's GET stream: messages the server sends on its own."""
 
         failures = 0
+        renew = False
         while not self._closing.is_set() and failures < 3:
             connection = self._connection()
             try:
-                connection.request("GET", self.path, headers=self._headers(None, None, accept="text/event-stream"))
+                connection.request("GET", self.path, headers=self._headers(None, None, accept="text/event-stream", renew=renew))
+                renew = False
                 response = connection.getresponse()
                 if response.status == 405:
                     response.read()
                     return
+                if response.status == 401 and self.token_source is not None:
+                    renew = True
                 if response.status >= 400 or not (response.getheader("Content-Type") or "").lower().startswith("text/event-stream"):
                     response.read()
                     failures += 1
@@ -363,7 +394,7 @@ class HTTPUpstream:
                         continue
                     if isinstance(item, Mapping):
                         self._emit(item)
-            except (OSError, http.client.HTTPException):
+            except (OSError, http.client.HTTPException, MCPOAuthError):
                 failures += 1
                 time.sleep(1.0)
             finally:
@@ -384,7 +415,7 @@ class HTTPUpstream:
             try:
                 connection.request("DELETE", self.path, headers=self._headers(None, None, accept="application/json"))
                 connection.getresponse().read()
-            except (OSError, http.client.HTTPException):
+            except (OSError, http.client.HTTPException, MCPOAuthError):
                 pass
             finally:
                 connection.close()
@@ -413,6 +444,8 @@ class _Context:
         self.stream: "queue.Queue[Mapping[str, Any] | None]" = queue.Queue(maxsize=256)
         self.stream_open = False
         self.lock = threading.Lock()
+        # With OAuth, a session belongs to the subject and client that opened it.
+        self.principal_binding: str | None = None
 
     def push(self, message: Mapping[str, Any]) -> None:
         """A message the server sent on its own: it goes on the session's GET stream."""
@@ -447,9 +480,11 @@ class _SessionDefault:
 class _PostChannel:
     """The response stream of one POST."""
 
-    def __init__(self, context: _Context, request_id: Any) -> None:
+    def __init__(self, context: _Context, request_id: Any, principal: Mapping[str, Any] | None = None) -> None:
         self.context = context
         self.request_id = request_id
+        # Who sent the request (recorded in the call receipt); no token material.
+        self.principal = principal
         self.queue: "queue.Queue[Mapping[str, Any]]" = queue.Queue()
         # Requests of one session belong together (for cancellation and waits);
         # in the stateless context each POST stands alone.
@@ -480,6 +515,7 @@ class HTTPListenSettings:
     tls_key: str | None = None
     allowed_origins: Sequence[str] = ()
     allowed_hosts: Sequence[str] = ()
+    oauth: OAuthResourceServer | None = None
     max_sessions: int = DEFAULT_MAX_SESSIONS
     session_idle_seconds: float = DEFAULT_SESSION_IDLE_SECONDS
     extra: dict[str, Any] = field(default_factory=dict)
@@ -516,10 +552,13 @@ class MCPProxyHTTPServer:
         if refusal_format not in REFUSAL_FORMATS:
             raise MCPProxyHTTPError(f"refusal format must be one of {REFUSAL_FORMATS}")
         loopback = is_loopback_host(settings.host)
-        if not loopback and (settings.token is None or settings.tls_cert is None or settings.tls_key is None):
+        if settings.token is not None and settings.oauth is not None:
+            raise MCPProxyHTTPError("use either a static bearer token or OAuth on the listener, not both")
+        authenticated = settings.token is not None or settings.oauth is not None
+        if not loopback and (not authenticated or settings.tls_cert is None or settings.tls_key is None):
             raise MCPProxyHTTPError(
-                f"listening on {settings.host} (not this machine only) needs both a bearer token "
-                "(--http-token-file) and TLS (--tls-cert, --tls-key)"
+                f"listening on {settings.host} (not this machine only) needs authentication "
+                "(OAuth: --oauth-issuer, or a bearer token: --http-token-file) and TLS (--tls-cert, --tls-key)"
             )
         if (settings.tls_cert is None) != (settings.tls_key is None):
             raise MCPProxyHTTPError("--tls-cert and --tls-key go together")
@@ -733,20 +772,52 @@ class MCPProxyHTTPServer:
             def _lower_headers(self) -> dict[str, str]:
                 return {name.lower(): value for name, value in self.headers.items()}
 
-            def _guard(self) -> bool:
-                """Path, Host, Origin and token checks for every method."""
-
-                if self.path.split("?", 1)[0] != server.settings.path:
-                    self._plain(HTTPStatus.NOT_FOUND, "not found")
-                    return False
+            def _host_ok(self) -> bool:
                 hosts = self.headers.get_all("Host") or []
                 if len(hosts) != 1 or hosts[0].lower() not in server._allowed_hosts():
                     self._plain(HTTPStatus.FORBIDDEN, "this proxy does not answer for that Host")
+                    return False
+                return True
+
+            def _metadata(self) -> bool:
+                """Serve OAuth Protected Resource Metadata (RFC 9728); True when this was such a request."""
+
+                oauth = server.settings.oauth
+                if oauth is None or self.command not in {"GET", "OPTIONS"}:
+                    return False
+                if self.path.split("?", 1)[0] not in oauth.metadata_paths(server.settings.path):
+                    return False
+                if not self._host_ok():
+                    return True
+                # Public metadata: any web page may read it (browser-based MCP clients do).
+                cors = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET", "Cache-Control": "max-age=300"}
+                if self.command == "OPTIONS":
+                    self._plain(HTTPStatus.NO_CONTENT, "", cors)
+                else:
+                    self._json(HTTPStatus.OK, oauth.metadata(), cors)
+                return True
+
+            def _guard(self) -> bool:
+                """Path, Host, Origin and authentication checks for every method."""
+
+                self.principal: Principal | None = None
+                if self.path.split("?", 1)[0] != server.settings.path:
+                    self._plain(HTTPStatus.NOT_FOUND, "not found")
+                    return False
+                if not self._host_ok():
                     return False
                 origin = self.headers.get("Origin")
                 if origin is not None and origin.rstrip("/").lower() not in server._allowed_origins():
                     self._plain(HTTPStatus.FORBIDDEN, "requests from that Origin are not allowed")
                     return False
+                oauth = server.settings.oauth
+                if oauth is not None:
+                    try:
+                        self.principal = oauth.authenticate(self.headers.get("Authorization"))
+                    except TokenRefusal as refusal:
+                        status = HTTPStatus.FORBIDDEN if refusal.status == 403 else HTTPStatus.UNAUTHORIZED
+                        self._plain(status, refusal.description, {"WWW-Authenticate": oauth.challenge(refusal)})
+                        return False
                 token = server.settings.token
                 if token is not None:
                     supplied = self.headers.get("Authorization", "")
@@ -760,13 +831,24 @@ class MCPProxyHTTPServer:
                         return False
                 return True
 
+            def _owns(self, context: _Context) -> bool:
+                binding = None if self.principal is None else self.principal.binding
+                return context.principal_binding == binding
+
+            def _principal_summary(self) -> dict[str, Any] | None:
+                if self.principal is not None:
+                    return self.principal.summary()
+                if server.settings.token is not None:
+                    return {"auth": "static_bearer_token"}
+                return None
+
             def _context_for(self) -> _Context | None:
                 session_id = self.headers.get("Mcp-Session-Id")
                 if session_id is None:
                     return None
                 with server._lock:
                     context = server._sessions.get(session_id)
-                if context is None or context.relay.closed.is_set():
+                if context is None or context.relay.closed.is_set() or not self._owns(context):
                     self._plain(HTTPStatus.NOT_FOUND, "unknown or ended session")
                     raise _Closed("unknown session")
                 context.last_used = time.monotonic()
@@ -837,6 +919,7 @@ class MCPProxyHTTPServer:
                     except Exception as exc:
                         self._error(HTTPStatus.BAD_GATEWAY, request_id, -32603, f"could not start the upstream server: {exc}")
                         return
+                    context.principal_binding = None if self.principal is None else self.principal.binding
                     new_session = True
                 elif version in MODERN_PROTOCOL_VERSIONS:
                     try:
@@ -875,7 +958,7 @@ class MCPProxyHTTPServer:
                     context.relay.client_message(message, _SessionDefault(context))
                     self._plain(HTTPStatus.ACCEPTED, "")
                     return
-                channel = _PostChannel(context, request_id)
+                channel = _PostChannel(context, request_id, self._principal_summary())
                 extra = {"Mcp-Session-Id": context.session_id} if new_session and context.session_id else {}
                 context.relay.client_message(message, channel, observations if method == "tools/call" else None)
                 # Stream when the client can read a stream and either has to
@@ -941,6 +1024,8 @@ class MCPProxyHTTPServer:
             def do_GET(self) -> None:  # noqa: N802
                 if not server_ready():
                     return
+                if self._metadata():
+                    return
                 if not self._guard():
                     return
                 try:
@@ -988,10 +1073,17 @@ class MCPProxyHTTPServer:
                 if not self._guard():
                     return
                 session_id = self.headers.get("Mcp-Session-Id")
-                if session_id is None or not server._close_session(session_id):
+                with server._lock:
+                    owned = session_id is not None and session_id in server._sessions and self._owns(server._sessions[session_id])
+                if session_id is None or not owned or not server._close_session(session_id):
                     self._plain(HTTPStatus.NOT_FOUND, "unknown session")
                     return
                 self._plain(HTTPStatus.OK, "")
+
+            def do_OPTIONS(self) -> None:  # noqa: N802
+                if self._metadata():
+                    return
+                self._plain(HTTPStatus.METHOD_NOT_ALLOWED, "not allowed", {"Allow": "GET, POST, DELETE"})
 
             def do_PUT(self) -> None:  # noqa: N802
                 self._plain(HTTPStatus.METHOD_NOT_ALLOWED, "not allowed", {"Allow": "GET, POST, DELETE"})

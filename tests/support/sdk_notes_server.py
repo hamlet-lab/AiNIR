@@ -36,7 +36,7 @@ def _example_call():
     return module._call
 
 
-def build_app(notes: Path, required: tuple[str, str] | None) -> Any:
+def build_app(notes: Path, required: tuple[str, str] | None, oauth: Any = None, seen: Path | None = None) -> Any:
     raw_tools = json.loads(TOOLS.read_text(encoding="utf-8"))["result"]["tools"]
     call = _example_call()
 
@@ -52,12 +52,25 @@ def build_app(notes: Path, required: tuple[str, str] | None) -> Any:
 
     server = Server("ainir-sdk-notes", version="0.1", on_list_tools=list_tools, on_call_tool=call_tool)
     app = server.streamable_http_app()
-    if required is None:
+    if required is None and oauth is None:
         return app
-    name, value = required[0].lower().encode(), required[1].encode()
+
+    def refused(headers: dict) -> bool:
+        if oauth is not None:
+            authorization = headers.get(b"authorization", b"").decode("latin-1")
+            try:
+                principal = oauth.authenticate(authorization)
+            except Exception:
+                return True
+            if seen is not None:
+                with open(seen, "a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(principal.summary()) + "\n")
+            return False
+        assert required is not None
+        return headers.get(required[0].lower().encode()) != required[1].encode()
 
     async def guarded(scope: dict, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and dict(scope.get("headers") or []).get(name) != value:
+        if scope["type"] == "http" and refused(dict(scope.get("headers") or [])):
             await send({"type": "http.response.start", "status": 401, "headers": [(b"content-type", b"text/plain")]})
             await send({"type": "http.response.body", "body": b"missing or wrong credential"})
             return
@@ -71,6 +84,8 @@ def main() -> int:
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--notes-dir", required=True)
     parser.add_argument("--require-header", default=None, metavar="NAME=ENV_VAR")
+    parser.add_argument("--oauth-issuer", default=None, help="require OAuth access tokens from this issuer for this server's URL")
+    parser.add_argument("--oauth-seen", default=None, help="append who each accepted token speaks for to this file")
     args = parser.parse_args()
     notes = Path(args.notes_dir)
     notes.mkdir(parents=True, exist_ok=True)
@@ -78,7 +93,15 @@ def main() -> int:
     if args.require_header:
         name, _, variable = args.require_header.partition("=")
         required = (name, os.environ[variable])
-    uvicorn.run(build_app(notes, required), host="127.0.0.1", port=args.port, log_level="warning")
+    oauth = None
+    if args.oauth_issuer:
+        sys.path.insert(0, str(ROOT / "src"))
+        from ainir.mcp_oauth import JWKSCache, OAuthResourceServer
+
+        oauth = OAuthResourceServer(
+            resource=f"http://127.0.0.1:{args.port}/mcp", issuer=args.oauth_issuer, keys=JWKSCache(args.oauth_issuer + "/jwks"), required_scopes=("notes",)
+        )
+    uvicorn.run(build_app(notes, required, oauth, Path(args.oauth_seen) if args.oauth_seen else None), host="127.0.0.1", port=args.port, log_level="warning")
     return 0
 
 
