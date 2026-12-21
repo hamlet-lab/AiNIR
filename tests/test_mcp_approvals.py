@@ -30,6 +30,7 @@ from ainir.mcp_approvals import (
     utc_now,
 )
 from ainir.mcp_call_receipts import (
+    load_mcp_call_decisions,
     MCPCallReceiptLog,
     load_mcp_call_receipts,
     replay_mcp_call_receipts,
@@ -167,7 +168,7 @@ def test_a_waiting_call_goes_through_once_a_person_approves(approved: Path, work
     code, stderr = session.close()
     assert code == 0, stderr
 
-    receipts = load_mcp_call_receipts(work / "receipts")
+    receipts = load_mcp_call_decisions(work / "receipts")
     assert [r["human_review"]["status"] for r in receipts] == ["pending", "approved"]
     assert [r["forwarded"] for r in receipts] == [False, True]
     approved_receipt = receipts[1]
@@ -208,7 +209,7 @@ def test_a_denied_call_is_refused_and_stays_refused(approved: Path, work: Path, 
     assert ApprovalStore(work / "approvals").request_ids() == [request_id]
     session.close()
     assert (work / "notes" / "welcome.md").exists()
-    receipts = load_mcp_call_receipts(work / "receipts")
+    receipts = load_mcp_call_decisions(work / "receipts")
     assert [r["human_review"]["status"] for r in receipts] == ["pending", "denied", "denied"]
     assert not any(r["forwarded"] for r in receipts)
 
@@ -251,12 +252,12 @@ def test_cancelling_a_waiting_call_sends_nothing_and_is_recorded(approved: Path,
     assert read["result"]["content"][0]["text"] == "hello world\n"
     deadline = time.monotonic() + TIMEOUT
     while time.monotonic() < deadline:
-        statuses = [(r.get("human_review") or {}).get("status") for r in load_mcp_call_receipts(work / "receipts")]
+        statuses = [(r.get("human_review") or {}).get("status") for r in load_mcp_call_decisions(work / "receipts")]
         if "cancelled" in statuses:
             break
         time.sleep(0.05)
     session.close()
-    statuses = [(r.get("human_review") or {}).get("status") for r in load_mcp_call_receipts(work / "receipts")]
+    statuses = [(r.get("human_review") or {}).get("status") for r in load_mcp_call_decisions(work / "receipts")]
     assert statuses.count("cancelled") == 1
     assert (work / "notes" / "welcome.md").exists()
 
@@ -306,7 +307,7 @@ def test_forged_or_misplaced_decisions_are_ignored(approved: Path, work: Path, a
         build_approval_decision(request, decision="approved", approver_id="alice",
                                 key=load_approver_key(alice["private_key_path"], PASSPHRASE))
     session.close()
-    receipts = load_mcp_call_receipts(work / "receipts")
+    receipts = load_mcp_call_decisions(work / "receipts")
     assert not any(r["forwarded"] for r in receipts if r["request"]["tool_name"] == "notes.delete")
 
 
@@ -333,7 +334,7 @@ def test_a_proxy_key_alone_cannot_fake_a_human_approval(approved: Path, work: Pa
     _await(session, call)
     session.close()
 
-    receipts = load_mcp_call_receipts(work / "receipts")
+    receipts = load_mcp_call_decisions(work / "receipts")
     forged_dir = work / "forged"
     key, _ = load_or_create_signing_key(work / "keys" / "proxy.pem")
     log = MCPCallReceiptLog(forged_dir, key)

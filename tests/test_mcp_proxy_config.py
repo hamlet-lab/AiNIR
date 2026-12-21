@@ -30,7 +30,7 @@ from ainir.mcp_approvals import (
     sign_approval_request,
     utc_now,
 )
-from ainir.mcp_call_receipts import load_mcp_call_receipts, verify_mcp_call_receipt_log
+from ainir.mcp_call_receipts import load_mcp_call_decisions, load_mcp_call_receipts, verify_mcp_call_receipt_log
 from ainir.mcp_proxy_config import (
     MCPProxyConfigError,
     load_trusted_proxy_config,
@@ -76,7 +76,7 @@ def test_signed_configuration_runs_and_receipts_say_so(approved: Path, work: Pat
     code, stderr = session.close()
     assert code == 0, stderr
     assert "signed configuration" in stderr and "by alice" in stderr
-    receipts = load_mcp_call_receipts(work / "receipts")
+    receipts = load_mcp_call_decisions(work / "receipts")
     assert receipts[0]["proxy_config"]["mode"] == "signed"
     assert receipts[0]["proxy_config"]["signed_by"] == "alice"
     schema = json.loads(read_schema_text("mcp_call_receipt.schema.json"))
@@ -93,7 +93,7 @@ def test_unsigned_trial_mode_fails_a_signed_config_requirement(approved: Path, w
     session.call("notes.read", {"path": "welcome.md"})
     _, stderr = session.close()
     assert "unsigned trial mode" in stderr
-    assert load_mcp_call_receipts(work / "receipts")[0]["proxy_config"]["mode"] == "unsigned"
+    assert load_mcp_call_decisions(work / "receipts")[0]["proxy_config"]["mode"] == "unsigned"
     report = verify_mcp_call_receipt_log(work / "receipts", require_signed_config=True)
     assert report.overall_status == "failed"
     assert {f["check"] for f in report.failures} == {"proxy_config.signed"}
@@ -179,7 +179,7 @@ def test_a_change_while_running_refuses_every_later_call(approved: Path, work: P
     again = session.call("notes.read", {"path": "welcome.md"})
     assert "no longer holds" in again["error"]["message"]
     session.close()
-    receipts = load_mcp_call_receipts(work / "receipts")
+    receipts = load_mcp_call_decisions(work / "receipts")
     assert [r["forwarded"] for r in receipts] == [True, False, False]
     assert receipts[1]["failed_checks"] == ["proxy.config_unchanged"]
     report = verify_mcp_call_receipt_log(work / "receipts", trusted_keys=_proxy_keys(work))

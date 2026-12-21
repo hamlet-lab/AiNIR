@@ -293,6 +293,35 @@
     },
     "production_runtime_ready": {
       "const": false
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "untrusted_content_seen",
+        "untrusted_receipt_ids",
+        "first_seen_at"
+      ],
+      "description": "Whether the session had read untrusted content (results the profile does not trust) when this call was assessed.",
+      "properties": {
+        "untrusted_content_seen": {
+          "type": "boolean"
+        },
+        "untrusted_receipt_ids": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "first_seen_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     }
   }
 }

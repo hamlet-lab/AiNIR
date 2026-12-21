@@ -310,6 +310,34 @@
                   "allow",
                   "review_required"
                 ]
+              },
+              "result_trust": {
+                "enum": [
+                  "trusted",
+                  "untrusted"
+                ],
+                "description": "Whether this tool's results may carry content someone else wrote. After an untrusted result, calls that are not read-only need a person (see policies.results.after_untrusted)."
+              },
+              "max_result_bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 67108864,
+                "description": "Largest result (canonical JSON bytes) the proxy delivers; larger results are withheld. Default 1048576."
+              },
+              "result_content_types": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "text",
+                    "image",
+                    "audio",
+                    "resource_link",
+                    "resource"
+                  ]
+                },
+                "description": "Content block types this tool may return. Default: all."
               }
             }
           },

@@ -71,7 +71,15 @@ from .mcp_approvals import (
     call_binding,
     parse_trusted_approvers,
 )
-from .mcp_call_receipts import MCPCallReceiptLog
+from .mcp_call_receipts import MCPCallReceiptLog, untrusted_results_since
+from .mcp_results import (
+    INSPECTED_METHODS,
+    ResultInspection,
+    followup_escalates,
+    inspect_result,
+    result_policy,
+    withheld_error,
+)
 from .mcp_proxy_config import (
     REFUSALS_DIRNAME,
     ConfigWatch,
@@ -260,6 +268,14 @@ class MCPProxyPolicy:
         # Filled by build_proxy_policy: what a restart picked up from the store.
         self.resume_report: dict[str, list[str]] = {"resumed": [], "ignored": []}
         self.tools = {str(tool.get("name")): tool for tool in profile.data.get("tools", []) or [] if isinstance(tool, Mapping)}
+        self.result_policy = result_policy(profile.data)
+        # Untrusted content the session has read (results of untrusted tools,
+        # resources, prompts).  Restored from the receipt log at start, so a
+        # restart inside the window does not forget it.
+        self._provenance_lock = threading.Lock()
+        self._untrusted_ids: list[str] = []
+        self._untrusted_first: str | None = None
+        self._restore_provenance()
         workspace_hash = None
         if binding.workspace_root is not None:
             workspace_hash = sha256_json(os.path.realpath(binding.workspace_root))
@@ -288,6 +304,59 @@ class MCPProxyPolicy:
             "approval_sha256": approval.get("approval_sha256") if approval else None,
             "reviewer_id": approval.get("reviewer_id") if approval else None,
         }
+
+    # -- provenance --------------------------------------------------------
+
+    def _restore_provenance(self) -> None:
+        window = self.result_policy.untrusted_window_seconds
+        if window <= 0:
+            return
+        since = self.clock() - timedelta(seconds=window)
+        try:
+            found = untrusted_results_since(self.receipts.path, since)
+        except Exception:  # an unreadable log adds caution, never removes it
+            found = []
+        for receipt_id, issued_at in found:
+            self._note_untrusted(receipt_id, issued_at)
+
+    def _note_untrusted(self, receipt_id: str, issued_at: str) -> None:
+        with self._provenance_lock:
+            if self._untrusted_first is None:
+                self._untrusted_first = issued_at
+            self._untrusted_ids.append(receipt_id)
+            del self._untrusted_ids[:-16]
+
+    def provenance(self) -> dict[str, Any]:
+        with self._provenance_lock:
+            seen = bool(self._untrusted_ids)
+            return {
+                "untrusted_content_seen": seen,
+                "untrusted_receipt_ids": list(self._untrusted_ids),
+                "first_seen_at": self._untrusted_first if seen else None,
+            }
+
+    def _escalated(self, tool: Mapping[str, Any], provenance: Mapping[str, Any] | None) -> bool:
+        return bool(provenance and provenance.get("untrusted_content_seen")) and followup_escalates(tool, self.result_policy)
+
+    def inspect_and_record(
+        self,
+        method: str,
+        result: Any,
+        *,
+        request: Mapping[str, Any],
+        call_receipt: Mapping[str, Any] | None,
+        descriptor: Mapping[str, Any] | None,
+    ) -> tuple[ResultInspection, dict[str, Any]]:
+        """Inspect a result, append its receipt, and remember untrusted content."""
+
+        tool_name = request.get("tool_name")
+        tool = self.tools.get(str(tool_name)) if method == "tools/call" else None
+        label = f"'{tool_name}'" if tool_name else method
+        inspection = inspect_result(method, result, policy=self.result_policy, tool=tool, descriptor=descriptor, label=label)
+        receipt = self.receipts.append_result(request=request, inspection=inspection.summary(), call_receipt=call_receipt)
+        if inspection.trust == "untrusted" and inspection.action != "withheld":
+            self._note_untrusted(str(receipt["receipt_id"]), str(receipt["issued_at"]))
+        return inspection, receipt
 
     # -- host observations -------------------------------------------------
 
@@ -328,9 +397,13 @@ class MCPProxyPolicy:
             for item in envelope.get("normalization_findings", []) or []
         )
         resolution_status, symlinks_resolved = self._resolve_resources(envelope)
+        provenance = self.provenance()
         # Consent comes from the reviewer's ``allow`` decision, or for a
-        # ``review_required`` tool from a person's signed approval of this call.
-        consent = "approved" if tool.get("decision_mode") == "allow" or human_consent else "not_requested"
+        # ``review_required`` tool - and for any call that changes something
+        # once the session has read untrusted content - from a person's
+        # signed approval of this call.
+        reviewer_consent = tool.get("decision_mode") == "allow" and not self._escalated(tool, provenance)
+        consent = "approved" if reviewer_consent or human_consent else "not_requested"
         return build_mcp_host_context(
             envelope=envelope,
             host_id=PROXY_HOST_ID,
@@ -352,6 +425,7 @@ class MCPProxyPolicy:
             transaction_status="prepared" if transaction is not None else None,
             rollback_available=None if transaction is None else bool(transaction.get("rollback_available")),
             rollback_plan_sha256=None if transaction is None else transaction.get("rollback_plan_sha256"),
+            provenance=provenance,
         )
 
     # -- preflight ---------------------------------------------------------
@@ -364,8 +438,9 @@ class MCPProxyPolicy:
         *,
         human_consent: bool = False,
         transaction: Mapping[str, Any] | None = None,
+        principal: Mapping[str, Any] | None = None,
     ) -> _Preflight:
-        tool_name, request_summary = self._request_summary(request)
+        tool_name, request_summary = self._request_summary(request, principal)
         envelope: dict[str, Any] | None = None
         context: dict[str, Any] | None = None
         assessment: dict[str, Any] | None = None
@@ -390,14 +465,18 @@ class MCPProxyPolicy:
         return _Preflight(tool_name, request_summary, envelope, context, assessment, error, decision, failed)
 
     @staticmethod
-    def _request_summary(request: Mapping[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    def _request_summary(request: Mapping[str, Any], principal: Mapping[str, Any] | None = None) -> tuple[str | None, dict[str, Any]]:
         params = request.get("params") if isinstance(request.get("params"), Mapping) else {}
         tool_name = params.get("name") if isinstance(params.get("name"), str) else None
-        return tool_name, {
+        summary: dict[str, Any] = {
             "jsonrpc_id": request.get("id") if isinstance(request.get("id"), (str, int)) and not isinstance(request.get("id"), bool) else None,
             "tool_name": tool_name,
             "request_sha256": sha256_json(request),
         }
+        if principal is not None:
+            # Who sent it, as the HTTP listener authenticated them (no token material).
+            summary["principal"] = dict(principal)
+        return tool_name, summary
 
     def refuse_unassessed(self, request: Mapping[str, Any], why: str, failed_check: str) -> ProxyDecision:
         """Refuse a call the transport already shows to be malformed, with a receipt.
@@ -419,7 +498,8 @@ class MCPProxyPolicy:
             return None
         tool = self.tools.get(pre.tool_name or "") or {}
         fixable: set[str] = set()
-        if tool.get("decision_mode") == "review_required":
+        provenance = (pre.context or {}).get("provenance")
+        if tool.get("decision_mode") == "review_required" or self._escalated(tool, provenance):
             fixable.add("host.consent.decision")
         if tool.get("transaction_required") is True:
             fixable.add("host.transaction.present")
@@ -462,6 +542,8 @@ class MCPProxyPolicy:
                 reasons.append(text)
         if tool.get("decision_mode") == "review_required" and "host.consent.decision" in failed:
             reasons.append("the tool is review_required, so each call needs a person's review")
+        elif "host.consent.decision" in failed and self._escalated(tool, self.provenance()):
+            reasons.append("this session has read untrusted content, so a call that changes something needs a person's review")
         if not reasons:
             reasons.append("failed checks: " + ", ".join(failed[:6]))
         return f"{label} refused: " + "; ".join(reasons)
@@ -553,6 +635,13 @@ class MCPProxyPolicy:
             "server_id": self.binding.server_id,
             "profile_id": self.profile.profile_id,
             "undo": undo,
+            "requested_by": pre.request_summary.get("principal"),
+            "why_review": (
+                "the contract says each call needs a person"
+                if tool.get("decision_mode") == "review_required"
+                else "this session has read untrusted content (results of tools, resources or prompts the profile does not trust); "
+                "it may carry instructions someone else wrote, so this change needs a person"
+            ) if route.needs_consent else None,
         }
 
     @staticmethod
@@ -570,10 +659,16 @@ class MCPProxyPolicy:
 
     # -- decision ----------------------------------------------------------
 
-    def decide(self, request: Mapping[str, Any], descriptor: Mapping[str, Any] | None, protocol_version: Transport) -> ProxyDecision:
+    def decide(
+        self,
+        request: Mapping[str, Any],
+        descriptor: Mapping[str, Any] | None,
+        protocol_version: Transport,
+        principal: Mapping[str, Any] | None = None,
+    ) -> ProxyDecision:
         """Decide a call now.  May return a pending decision (see ``resolve``)."""
 
-        pre = self._preflight(request, descriptor, protocol_version)
+        pre = self._preflight(request, descriptor, protocol_version, principal=principal)
         refused = self._config_refusal(pre)
         if refused is not None:
             return refused
@@ -586,14 +681,14 @@ class MCPProxyPolicy:
         if route.blocked is not None:
             return self._record(pre, forwarded=False, reason=f"{label} refused: {route.blocked}")
         if not route.needs_consent:
-            return self._complete(request, descriptor, protocol_version, pre)
+            return self._complete(request, descriptor, protocol_version, pre, principal=principal)
         assert self.approvals is not None and pre.envelope is not None
         binding = self._call_binding(pre.envelope)
         approval_request, created = self.approvals.find_or_open(binding, self._display(pre, route), self.clock())
         request_id = str(approval_request["request_id"])
         status = self.approvals.status(request_id, self.clock())
         if status.status == "approved":
-            return self._complete(request, descriptor, protocol_version, pre, status)
+            return self._complete(request, descriptor, protocol_version, pre, status, principal=principal)
         if status.status == "denied":
             return self._record(
                 pre, forwarded=False,
@@ -615,6 +710,7 @@ class MCPProxyPolicy:
         protocol_version: Transport,
         request_id: str,
         wait_outcome: str,
+        principal: Mapping[str, Any] | None = None,
     ) -> ProxyDecision:
         """Finish a call that waited for a person.
 
@@ -624,14 +720,14 @@ class MCPProxyPolicy:
 
         assert self.approvals is not None
         status = self.approvals.status(request_id, self.clock())
-        pre = self._preflight(request, descriptor, protocol_version)
+        pre = self._preflight(request, descriptor, protocol_version, principal=principal)
         if self.config_watch is not None and self.config_watch.changed() is not None:
             approval_request = status.request or {"request_id": request_id}
             refused = self._config_refusal(pre, self._review("invalid", approval_request, status.decision))
             assert refused is not None
             return refused
         if status.status == "approved":
-            return self._complete(request, descriptor, protocol_version, pre, status)
+            return self._complete(request, descriptor, protocol_version, pre, status, principal=principal)
         label = f"'{pre.tool_name}'"
         approval_request = status.request or {"request_id": request_id}
         if status.status in {"denied", "expired", "used", "invalid"}:
@@ -656,6 +752,7 @@ class MCPProxyPolicy:
         protocol_version: Transport,
         initial: _Preflight,
         approval: ApprovalStatus | None = None,
+        principal: Mapping[str, Any] | None = None,
     ) -> ProxyDecision:
         """Add a person's consent and/or a transaction, re-assess, forward."""
 
@@ -668,7 +765,7 @@ class MCPProxyPolicy:
             if initial.envelope is None or sha256_json(self._call_binding(initial.envelope)) != approval.request.get("call_binding_sha256"):
                 refused = dict(review, status="invalid")
                 return self._record(initial, forwarded=False, reason=f"{label} refused: approval request {approval.request_id} was for a different call", human_review=refused)
-        consented = self._preflight(request, descriptor, protocol_version, human_consent=approval is not None)
+        consented = self._preflight(request, descriptor, protocol_version, human_consent=approval is not None, principal=principal)
         route = self._route(consented) if consented.failed else None
         transaction: dict[str, Any] | None = None
         final = consented
@@ -683,7 +780,7 @@ class MCPProxyPolicy:
             except (MCPTransactionError, OSError) as exc:
                 refused = None if review is None else dict(review, status="invalid")
                 return self._record(consented, forwarded=False, reason=f"{label} refused: the transaction could not be prepared: {exc}", human_review=refused)
-            final = self._preflight(request, descriptor, protocol_version, human_consent=approval is not None, transaction=transaction)
+            final = self._preflight(request, descriptor, protocol_version, human_consent=approval is not None, transaction=transaction, principal=principal)
             if final.envelope is None or final.envelope.get("envelope_sha256") != transaction.get("envelope_sha256"):
                 self.transactions.discard(str(transaction["snapshot_id"]))
                 return self._record(final, forwarded=False, reason=f"{label} refused: the call changed while its transaction was prepared")
@@ -711,6 +808,18 @@ class MCPProxyPolicy:
                 else "; staged as a one-time transaction (no rollback)"
             )
         return self._record(final, forwarded=True, reason=reason, human_review=review, transaction=transaction)
+
+
+def _result_request_summary(message: Mapping[str, Any]) -> dict[str, Any]:
+    params = message.get("params") if isinstance(message.get("params"), Mapping) else {}
+    method = str(message.get("method"))
+    name = params.get("name") if method in {"tools/call", "prompts/get"} else params.get("uri")
+    return {
+        "method": method,
+        "tool_name": name if method == "tools/call" and isinstance(name, str) else None,
+        "target_sha256": sha256_json(name) if method != "tools/call" else None,
+        "request_sha256": sha256_json(message),
+    }
 
 
 def transport_observations(request: Mapping[str, Any], transport: Transport) -> dict[str, Any]:
@@ -820,6 +929,9 @@ class _Forwarded:
     progress_token: Any = None
     upstream_progress_token: str | None = None
     first_page: bool | None = None
+    call_receipt: Mapping[str, Any] | None = None
+    descriptor: Mapping[str, Any] | None = None
+    request_summary: Mapping[str, Any] | None = None
 
 
 class StdioUpstream:
@@ -973,7 +1085,13 @@ class ProxyRelay:
     def _send_upstream(self, message: Mapping[str, Any], descriptor: Mapping[str, Any] | None = None) -> None:
         self.upstream.send(message, descriptor)
 
-    def _forward(self, message: Mapping[str, Any], channel: ClientChannel, descriptor: Mapping[str, Any] | None = None) -> None:
+    def _forward(
+        self,
+        message: Mapping[str, Any],
+        channel: ClientChannel,
+        descriptor: Mapping[str, Any] | None = None,
+        call_receipt: Mapping[str, Any] | None = None,
+    ) -> None:
         """Send a client's request upstream under a proxy-assigned id."""
 
         upstream_id = f"{_UPSTREAM_ID_PREFIX}{next(self._ids)}"
@@ -982,6 +1100,10 @@ class ProxyRelay:
         params = outgoing.get("params") if isinstance(outgoing.get("params"), dict) else None
         meta = params.get("_meta") if params is not None and isinstance(params.get("_meta"), dict) else None
         record = _Forwarded(channel, message.get("id"), str(message.get("method")))
+        if record.method in INSPECTED_METHODS:
+            record.call_receipt = call_receipt
+            record.descriptor = descriptor
+            record.request_summary = _result_request_summary(message)
         if meta is not None and "progressToken" in meta:
             record.progress_token = meta["progressToken"]
             record.upstream_progress_token = f"{upstream_id}-progress"
@@ -1130,7 +1252,7 @@ class ProxyRelay:
         descriptor = self.descriptor_for(params.get("name"), envelope_meta(message))
         observed: Transport = transport if transport is not None else channel.protocol_version
         try:
-            decision = self.policy.decide(message, descriptor, observed)
+            decision = self.policy.decide(message, descriptor, observed, getattr(channel, "principal", None))
         except Exception as exc:  # fail closed: no receipt, no forward
             self.note(f"refusing tools/call because no receipt could be recorded: {exc}")
             if "id" in message:
@@ -1149,7 +1271,7 @@ class ProxyRelay:
     def _finish(self, message: Mapping[str, Any], channel: ClientChannel, descriptor: Mapping[str, Any] | None, decision: ProxyDecision) -> None:
         if decision.forwarded:
             if "id" in message:
-                self._forward(message, channel, descriptor)
+                self._forward(message, channel, descriptor, decision.receipt)
             else:
                 self._send_upstream(message, descriptor)
         elif "id" in message:
@@ -1234,7 +1356,7 @@ class ProxyRelay:
             if self.closed.is_set() or cancelled.is_set():
                 outcome = "cancelled"
             descriptor = self.descriptor_for(params.get("name"), envelope_meta(message))
-            decision = self.policy.resolve(message, descriptor, observed, approval_request_id, outcome)
+            decision = self.policy.resolve(message, descriptor, observed, approval_request_id, outcome, getattr(channel, "principal", None))
             self.note(f"{_label(decision)}: {decision.reason} [{decision.receipt.get('receipt_id')}]")
             if outcome == "cancelled" and not decision.forwarded:
                 return
@@ -1321,6 +1443,8 @@ class ProxyRelay:
             if record.first_page is not None:
                 self._absorb_tools_page(result, record.first_page)
             message["id"] = record.client_id
+            if record.method in INSPECTED_METHODS:
+                message = self._inspected(record, message)
             self._deliver(record.channel, message)
             return
         if method == "notifications/progress":
@@ -1344,6 +1468,45 @@ class ProxyRelay:
                 self._send_upstream({"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": -32601, "message": "no client can answer server requests on this proxy connection"}})
             except (OSError, ValueError):
                 pass
+
+    def _inspected(self, record: _Forwarded, message: dict[str, Any]) -> dict[str, Any]:
+        """Inspect a result before it reaches the client; fail closed."""
+
+        request = dict(record.request_summary or {"method": record.method, "tool_name": None, "request_sha256": None})
+        label = f"'{request.get('tool_name')}'" if request.get("tool_name") else record.method
+        is_error_response = "error" in message and "result" not in message
+        payload = message.get("error") if is_error_response else message.get("result")
+        try:
+            if is_error_response:
+                # A JSON-RPC error can carry text too: scan it like a result.
+                inspection, receipt = self.policy.inspect_and_record(
+                    record.method, {"content": [{"type": "text", "text": json.dumps(payload, sort_keys=True)}], "isError": True},
+                    request=request, call_receipt=record.call_receipt, descriptor=None,
+                )
+                if inspection.action == "delivered":
+                    out = message
+                elif inspection.action == "redacted":
+                    out = dict(message, error={"code": (payload or {}).get("code", -32603) if isinstance(payload, Mapping) else -32603, "message": f"the server's error for {label} was redacted by AiNIR (it looked like it held a credential)"})
+                else:
+                    out = dict(message, error=withheld_error(label, inspection.reasons))
+            else:
+                inspection, receipt = self.policy.inspect_and_record(
+                    record.method, payload, request=request, call_receipt=record.call_receipt, descriptor=record.descriptor,
+                )
+                if inspection.action == "delivered":
+                    out = message
+                elif inspection.action == "withheld" and record.method != "tools/call":
+                    out = {"jsonrpc": "2.0", "id": message.get("id"), "error": withheld_error(label, inspection.reasons)}
+                else:
+                    out = dict(message, result=inspection.delivered)
+        except Exception as exc:  # no receipt, no delivery
+            self.note(f"withheld the result of {label}: it could not be inspected and recorded: {exc}")
+            return {"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": REFUSAL_ERROR_CODE, "message": f"AiNIR withheld the result of {label}: the result receipt could not be recorded"}}
+        if inspection.action != "delivered":
+            self.note(f"result of {label} {inspection.action}: {'; '.join(inspection.reasons) or 'credentials redacted'} [{receipt.get('receipt_id')}]")
+        elif inspection.trust == "untrusted":
+            self.note(f"result of {label} is untrusted content ({inspection.trust_source}); calls that change something now need a person [{receipt.get('receipt_id')}]")
+        return out
 
     def _deliver(self, channel: ClientChannel, message: Mapping[str, Any]) -> None:
         try:
