@@ -52,7 +52,9 @@ known_limitations:
   - no production registry service, distributed lock, or registry authorization backend
   - no downstream integration implementation
   - the MCP proxy forwards approved calls over stdio or Streamable HTTP to an unchanged upstream server, which performs the call; AiNIR itself executes no tool
-  - no MCP OAuth (the HTTP listener uses one bearer token), Tasks, elicitation, sampling, or inspection of tool results
+  - proxy OAuth accepts JWT access tokens and client credentials only (no token introspection, no interactive upstream sign-in); no MCP Tasks, elicitation or sampling
+  - tool results are inspected for shape, size and credential patterns, but injected instructions in them are not detected; after untrusted content, changes need a person
+  - Claude Desktop, Cursor and VS Code are not run in CI; their configuration formats are tested
   - MCP descriptions and annotations remain untrusted and a passed assessment is not proof of server/tool safety
   - no v1 final stability claim
 required_checks:

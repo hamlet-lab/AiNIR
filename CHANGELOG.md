@@ -8,7 +8,7 @@ Nothing yet.
 
 ## 1.0.0rc3
 
-Third public release candidate. It adds the MCP proxy path: automatic contract drafting, Ed25519-signed and hash-chained receipts, `ainir mcp proxy` over stdio and Streamable HTTP, signed proxy configuration, and human approval. The release boundary below still applies.
+Third public release candidate. It adds the MCP proxy path: `ainir mcp proxy` over stdio and Streamable HTTP (with OAuth 2.1 on the HTTP side), automatic contract drafting, Ed25519-signed and hash-chained receipts, signed proxy configuration, human approval, inspection of what tools return, desktop-app setup (`ainir mcp desktop-config`, `ainir mcp doctor`) and the `ainir demo mcp-attack` walkthrough. The release boundary below still applies.
 
 ### Added
 
@@ -65,7 +65,7 @@ Third public release candidate. It adds the MCP proxy path: automatic contract d
 
 ### Release boundary
 
-`1.0.0rc3` is a public release candidate. It is not v1.0 final. AiNIR itself executes no tool: the MCP proxy forwards calls that pass to an unchanged upstream server, which performs them. It does not verify arbitrary AI-generated code and does not replace host authorization, sandboxing, or time-of-use enforcement. See `docs/v1_known_limitations.md` for what the proxy does not do yet.
+`1.0.0rc3` is a public release candidate. It is not v1.0 final. AiNIR itself executes no tool: the MCP proxy forwards calls that pass to an unchanged upstream server, which performs them. It does not verify arbitrary AI-generated code and does not replace host authorization, sandboxing, or time-of-use enforcement. See `docs/v1_known_limitations.md` and the Limits section of `docs/mcp_proxy.md` for what the proxy does not do yet.
 
 ## 1.0.0rc2
 
