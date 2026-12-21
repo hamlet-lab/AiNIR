@@ -56,6 +56,9 @@ PROXY_CONFIG_CONTRACT = "ainir.mcp-proxy-config.v1"
 # v2 adds the HTTP settings.  A configuration without them is still written
 # (and accepted) as v1, so existing signed files keep working unchanged.
 PROXY_CONFIG_CONTRACT_V2 = "ainir.mcp-proxy-config.v2"
+# v3 adds OAuth for the listener and for the HTTP upstream.  Written only
+# when one of them is set, so v1 and v2 files keep working unchanged.
+PROXY_CONFIG_CONTRACT_V3 = "ainir.mcp-proxy-config.v3"
 TRUST_FILE_KIND = "AiNIRMCPTrustedConfigSigners"
 TRUST_FILE_CONTRACT = "ainir.mcp-trusted-config-signers.v1"
 REFUSALS_DIRNAME = "proxy_start_refusals"
@@ -69,7 +72,13 @@ _CONFIG_KEYS = frozenset({
 })
 _HTTP_CONFIG_KEYS = frozenset({"upstream_url", "upstream_headers_env", "http_listen"})
 _CONFIG_KEYS_V2 = _CONFIG_KEYS | _HTTP_CONFIG_KEYS
-_CONTRACT_KEYS = {PROXY_CONFIG_CONTRACT: _CONFIG_KEYS, PROXY_CONFIG_CONTRACT_V2: _CONFIG_KEYS_V2}
+_OAUTH_CONFIG_KEYS = frozenset({"http_oauth", "upstream_oauth"})
+_CONFIG_KEYS_V3 = _CONFIG_KEYS_V2 | _OAUTH_CONFIG_KEYS
+_CONTRACT_KEYS = {
+    PROXY_CONFIG_CONTRACT: _CONFIG_KEYS,
+    PROXY_CONFIG_CONTRACT_V2: _CONFIG_KEYS_V2,
+    PROXY_CONFIG_CONTRACT_V3: _CONFIG_KEYS_V3,
+}
 HTTP_LISTEN_KEYS = frozenset({
     "host", "port", "path", "token_file", "tls_cert_file", "tls_key_file", "allowed_origins", "allowed_hosts",
 })
@@ -82,7 +91,7 @@ def config_contract_for(config: Mapping[str, Any]) -> str:
     for contract, expected in _CONTRACT_KEYS.items():
         if keys == expected:
             return contract
-    unknown = sorted(keys - _CONFIG_KEYS_V2)
+    unknown = sorted(keys - _CONFIG_KEYS_V3)
     missing = sorted(_CONFIG_KEYS - keys)
     raise MCPProxyConfigError(f"configuration fields do not match the contract (unknown {unknown}, missing {missing})")
 
@@ -274,6 +283,8 @@ def build_proxy_config(
     upstream_url: str | None = None,
     upstream_headers_env: Mapping[str, str] | None = None,
     http_listen: Mapping[str, Any] | None = None,
+    http_oauth: Mapping[str, Any] | None = None,
+    upstream_oauth: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The configuration body (unsigned).  Paths are made absolute.
 
@@ -292,7 +303,13 @@ def build_proxy_config(
         raise MCPProxyConfigError("the configuration needs exactly one upstream: a server command or --upstream-url")
     if upstream_headers_env and not upstream_url:
         raise MCPProxyConfigError("upstream headers only apply to an HTTP upstream (--upstream-url)")
-    listen = _normalized_listen(http_listen) if http_listen is not None else None
+    listen = _normalized_listen(http_listen, oauth=http_oauth is not None) if http_listen is not None else None
+    if http_oauth is not None and listen is None:
+        raise MCPProxyConfigError("OAuth for clients needs the proxy to listen over HTTP (--listen)")
+    if upstream_oauth is not None and not upstream_url:
+        raise MCPProxyConfigError("upstream OAuth needs an HTTP upstream (--upstream-url)")
+    oauth_listen = _normalized_http_oauth(http_oauth, listen) if http_oauth is not None else None
+    oauth_upstream = _normalized_upstream_oauth(upstream_oauth, str(upstream_url)) if upstream_oauth is not None else None
     encoded_approvers: dict[str, str] = {}
     seen: set[str] = set()
     for approver_id, key in approvers.items():
@@ -331,12 +348,53 @@ def build_proxy_config(
         config["upstream_url"] = upstream_url
         config["upstream_headers_env"] = dict(upstream_headers_env or {})
         config["http_listen"] = listen
+    if oauth_listen is not None or oauth_upstream is not None:
+        if any(name.lower() == "authorization" for name in config.get("upstream_headers_env") or {}) and oauth_upstream is not None:
+            raise MCPProxyConfigError("an upstream Authorization header and upstream OAuth cannot both be configured")
+        config["http_oauth"] = oauth_listen
+        config["upstream_oauth"] = oauth_upstream
     if config["signing_key_path"] is None:
         raise MCPProxyConfigError("the receipt signing key must be a file the proxy can load")
     return config
 
 
-def _normalized_listen(listen: Mapping[str, Any]) -> dict[str, Any]:
+def _file_sha256(path: str) -> str:
+    return "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _normalized_http_oauth(settings: Mapping[str, Any], listen: Mapping[str, Any]) -> dict[str, Any]:
+    from .mcp_oauth import MCPOAuthError, normalized_http_oauth
+
+    host = str(listen["host"])
+    shown = f"[{host.strip('[]')}]" if ":" in host.strip("[]") else host
+    scheme = "https" if listen.get("tls_cert_file") else "http"
+    try:
+        out = normalized_http_oauth(dict(settings), listen_url=f"{scheme}://{shown}:{listen['port']}{listen['path']}")
+    except MCPOAuthError as exc:
+        raise MCPProxyConfigError(str(exc)) from exc
+    if out["jwks_file"]:
+        out["jwks_file"] = _absolute(out["jwks_file"])
+        try:
+            out["jwks_file_sha256"] = _file_sha256(str(out["jwks_file"]))
+        except OSError as exc:
+            raise MCPProxyConfigError(f"cannot read the JWKS file: {exc}") from exc
+    else:
+        out["jwks_file_sha256"] = None
+    return out
+
+
+def _normalized_upstream_oauth(settings: Mapping[str, Any], upstream_url: str) -> dict[str, Any]:
+    from .mcp_oauth import MCPOAuthError, normalized_upstream_oauth
+
+    try:
+        out = normalized_upstream_oauth(dict(settings), upstream_url=upstream_url)
+    except MCPOAuthError as exc:
+        raise MCPProxyConfigError(str(exc)) from exc
+    out["client_secret_file"] = _absolute(out["client_secret_file"])
+    return out
+
+
+def _normalized_listen(listen: Mapping[str, Any], *, oauth: bool = False) -> dict[str, Any]:
     unknown = sorted(set(listen) - HTTP_LISTEN_KEYS)
     if unknown:
         raise MCPProxyConfigError(f"unknown HTTP listen settings {unknown}")
@@ -352,9 +410,12 @@ def _normalized_listen(listen: Mapping[str, Any]) -> dict[str, Any]:
 
     if (out["tls_cert_file"] is None) != (out["tls_key_file"] is None):
         raise MCPProxyConfigError("--tls-cert and --tls-key go together")
-    if not is_loopback_host(out["host"]) and not (out["token_file"] and out["tls_cert_file"]):
+    if oauth and out["token_file"]:
+        raise MCPProxyConfigError("use either OAuth or a static bearer token on the listener, not both")
+    if not is_loopback_host(out["host"]) and not ((out["token_file"] or oauth) and out["tls_cert_file"]):
         raise MCPProxyConfigError(
-            f"listening on {out['host']} (not this machine only) needs a bearer token (--http-token-file) and TLS (--tls-cert, --tls-key)"
+            f"listening on {out['host']} (not this machine only) needs authentication (OAuth, or a bearer token: --http-token-file) "
+            "and TLS (--tls-cert, --tls-key)"
         )
     if not out["path"].startswith("/"):
         raise MCPProxyConfigError("the listen path must start with /")
@@ -460,6 +521,13 @@ def pin_problems(config: Mapping[str, Any]) -> list[str]:
     if current != pinned:
         changed = sorted(set(current) ^ set(pinned) | {name for name in set(current) & set(pinned) if current[name] != pinned[name]})
         problems.append(f"profile: files changed since the configuration was signed: {changed[:5]}")
+    oauth = config.get("http_oauth")
+    if isinstance(oauth, Mapping) and oauth.get("jwks_file"):
+        try:
+            if _file_sha256(str(oauth["jwks_file"])) != oauth.get("jwks_file_sha256"):
+                problems.append("OAuth: the pinned JWKS file changed since the configuration was signed")
+        except OSError as exc:
+            problems.append(f"OAuth: cannot read the pinned JWKS file: {exc}")
     return problems
 
 
@@ -482,6 +550,9 @@ def state_path_problems(config: Mapping[str, Any]) -> list[str]:
             problems += private_path_problems(str(listen["tls_key_file"]), label="TLS private key", secret=True)
         if listen.get("tls_cert_file") and not Path(str(listen["tls_cert_file"])).is_file():
             problems.append(f"TLS certificate {listen['tls_cert_file']} does not exist")
+    upstream_oauth = config.get("upstream_oauth")
+    if isinstance(upstream_oauth, Mapping) and upstream_oauth.get("client_secret_file"):
+        problems += private_path_problems(str(upstream_oauth["client_secret_file"]), label="upstream OAuth client secret", secret=True)
     return problems
 
 
@@ -522,6 +593,9 @@ class ConfigWatch:
         root = Path(str(trusted.config.get("profile_path")))
         self._hashes: dict[Path, str] = {}
         self._paths = [trusted.path, trusted.trust_file] + [root / name for name in trusted.config.get("profile_tree", {})]
+        oauth = trusted.config.get("http_oauth")
+        if isinstance(oauth, Mapping) and oauth.get("jwks_file"):
+            self._paths.append(Path(str(oauth["jwks_file"])))
         self._root = root
         self._stats: dict[Path, tuple[int, ...]] = {}
         for path in self._paths:

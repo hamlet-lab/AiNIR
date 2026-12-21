@@ -175,6 +175,17 @@ def _add_http_proxy_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--tls-key", default=None, help="TLS private key (PEM, private file)")
     parser.add_argument("--allowed-origin", action="append", default=None, help="browser Origin allowed to call the proxy (repeatable; default: the proxy's own address)")
     parser.add_argument("--allowed-host", action="append", default=None, help="Host header the proxy answers to (repeatable; default: the address it listens on)")
+    parser.add_argument("--oauth-issuer", default=None, help="require OAuth access tokens (JWT, RFC 9068) from this authorization server on the listener (MCP authorization spec)")
+    parser.add_argument("--oauth-resource", default=None, help="this proxy's public URL, the audience tokens must name (default: the listen URL)")
+    parser.add_argument("--oauth-jwks-uri", default=None, help="the authorization server's JWKS URL (default: from its metadata)")
+    parser.add_argument("--oauth-jwks-file", default=None, help="a pinned JWKS file instead of fetching keys")
+    parser.add_argument("--oauth-scope", action="append", default=None, help="scope every token must carry (repeatable)")
+    parser.add_argument("--oauth-accept-jwt-typ", action="store_true", help="also accept tokens with typ JWT instead of at+jwt (for authorization servers that do not set it)")
+    parser.add_argument("--upstream-oauth-issuer", default=None, help="get the proxy's own token for the HTTP upstream from this authorization server (client-credentials grant)")
+    parser.add_argument("--upstream-oauth-token-endpoint", default=None, help="the token endpoint (default: from the issuer's metadata)")
+    parser.add_argument("--upstream-oauth-client-id", default=None, help="the proxy's OAuth client id at the upstream's authorization server")
+    parser.add_argument("--upstream-oauth-client-secret-file", default=None, help="private file holding the proxy's client secret")
+    parser.add_argument("--upstream-oauth-scope", action="append", default=None, help="scope to ask for (repeatable)")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -797,6 +808,9 @@ _PROXY_FLAG_DEFAULTS = {
     "approval_ttl": 600, "transactions_dir": None, "no_transactions": False,
     "upstream_url": None, "upstream_header": None, "listen": None, "listen_path": None, "http_token_file": None,
     "tls_cert": None, "tls_key": None, "allowed_origin": None, "allowed_host": None,
+    "oauth_issuer": None, "oauth_resource": None, "oauth_jwks_uri": None, "oauth_jwks_file": None, "oauth_scope": None,
+    "oauth_accept_jwt_typ": False, "upstream_oauth_issuer": None, "upstream_oauth_token_endpoint": None,
+    "upstream_oauth_client_id": None, "upstream_oauth_client_secret_file": None, "upstream_oauth_scope": None,
 }
 
 
@@ -831,6 +845,39 @@ def _http_listen_from_args(args: argparse.Namespace) -> dict[str, Any] | None:
     }
 
 
+def _http_oauth_from_args(args: argparse.Namespace) -> dict[str, Any] | None:
+    named = [args.oauth_resource, args.oauth_jwks_uri, args.oauth_jwks_file, args.oauth_scope, args.oauth_accept_jwt_typ]
+    if args.oauth_issuer is None:
+        if any(named):
+            raise ValueError("--oauth-resource, --oauth-jwks-uri, --oauth-jwks-file, --oauth-scope and --oauth-accept-jwt-typ need --oauth-issuer")
+        return None
+    if args.listen is None:
+        raise ValueError("--oauth-issuer needs --listen (OAuth protects the proxy's HTTP listener)")
+    return {
+        "issuer": args.oauth_issuer,
+        "resource": args.oauth_resource,
+        "jwks_uri": args.oauth_jwks_uri,
+        "jwks_file": args.oauth_jwks_file,
+        "required_scopes": list(args.oauth_scope or []),
+        "accept_jwt_typ": bool(args.oauth_accept_jwt_typ),
+    }
+
+
+def _upstream_oauth_from_args(args: argparse.Namespace) -> dict[str, Any] | None:
+    named = [args.upstream_oauth_issuer, args.upstream_oauth_token_endpoint, args.upstream_oauth_client_id, args.upstream_oauth_client_secret_file, args.upstream_oauth_scope]
+    if not any(named):
+        return None
+    if not args.upstream_url:
+        raise ValueError("the --upstream-oauth-* settings need --upstream-url")
+    return {
+        "issuer": args.upstream_oauth_issuer,
+        "token_endpoint": args.upstream_oauth_token_endpoint,
+        "client_id": args.upstream_oauth_client_id,
+        "client_secret_file": args.upstream_oauth_client_secret_file,
+        "scopes": list(args.upstream_oauth_scope or []),
+    }
+
+
 def _exit_past_blocked_stdin(code: int) -> None:
     """Leave now if a thread is still blocked reading the client's stdin.
 
@@ -857,18 +904,38 @@ def _serve_proxy(
     upstream_headers_env: Mapping[str, str],
     http_listen: Mapping[str, Any] | None,
     refusal_format: str,
+    http_oauth: Mapping[str, Any] | None = None,
+    upstream_oauth: Mapping[str, Any] | None = None,
 ) -> int:
     """Run the proxy over stdio or HTTP once the policy is built."""
 
+    from .mcp_oauth import ClientCredentialsToken, MCPOAuthError, build_resource_server
     from .mcp_proxy import MCPProxyError, StdioMCPProxy, StdioUpstream
+    from .mcp_proxy_config import private_path_problems
     from .mcp_proxy_http import HTTPListenSettings, HTTPUpstream, MCPProxyHTTPServer, load_token_file, read_header_env
 
     try:
+        token_source = None
+        if upstream_oauth is not None:
+            problems = private_path_problems(str(upstream_oauth["client_secret_file"]), label="upstream OAuth client secret", secret=True)
+            if problems:
+                raise ValueError("; ".join(problems))
+            secret = Path(str(upstream_oauth["client_secret_file"])).read_text(encoding="utf-8").strip()
+            if not secret:
+                raise ValueError("the upstream OAuth client secret file is empty")
+            token_source = ClientCredentialsToken(
+                issuer=upstream_oauth.get("issuer"),
+                token_endpoint=upstream_oauth.get("token_endpoint"),
+                client_id=str(upstream_oauth["client_id"]),
+                client_secret=secret,
+                resource=str(upstream_oauth.get("resource") or upstream_url),
+                scopes=list(upstream_oauth.get("scopes") or []),
+            )
         if upstream_url:
             headers = read_header_env(upstream_headers_env)
 
             def factory() -> Any:
-                return HTTPUpstream(upstream_url, headers=headers)
+                return HTTPUpstream(upstream_url, headers=headers, token_source=token_source)
         else:
             def factory() -> Any:
                 return StdioUpstream(upstream_command)
@@ -877,6 +944,7 @@ def _serve_proxy(
             _exit_past_blocked_stdin(code)
             return code
         token = load_token_file(str(http_listen["token_file"])) if http_listen.get("token_file") else None
+        oauth = build_resource_server(http_oauth) if http_oauth is not None else None
         settings = HTTPListenSettings(
             host=str(http_listen["host"]),
             port=int(http_listen["port"]),
@@ -886,18 +954,22 @@ def _serve_proxy(
             tls_key=http_listen.get("tls_key_file"),
             allowed_origins=tuple(http_listen.get("allowed_origins") or ()),
             allowed_hosts=tuple(http_listen.get("allowed_hosts") or ()),
+            oauth=oauth,
         )
         server = MCPProxyHTTPServer(policy, factory, settings, refusal_format=refusal_format)
-        print(
-            f"[ainir proxy] serving MCP over HTTP at {server.url}" + (" (bearer token required)" if token else " (this machine only, no token)"),
-            file=sys.stderr,
-        )
+        if oauth is not None:
+            how = f" (OAuth access tokens from {oauth.issuer} for {oauth.resource} required; metadata at {oauth.metadata_url()})"
+        elif token:
+            how = " (bearer token required)"
+        else:
+            how = " (this machine only, no token)"
+        print(f"[ainir proxy] serving MCP over HTTP at {server.url}{how}", file=sys.stderr)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         return 0
-    except (MCPProxyError, OSError, ValueError) as exc:
+    except (MCPProxyError, MCPOAuthError, OSError, ValueError) as exc:
         print(f"[ainir proxy] stopped: {exc}", file=sys.stderr)
         return 2
 
@@ -958,6 +1030,8 @@ def _run_mcp_proxy_signed(args: argparse.Namespace) -> int:
         upstream_headers_env=dict(trusted.config.get("upstream_headers_env") or {}),
         http_listen=trusted.config.get("http_listen"),
         refusal_format=str(trusted.config["refusal_format"]),
+        http_oauth=trusted.config.get("http_oauth"),
+        upstream_oauth=trusted.config.get("upstream_oauth"),
     )
 
 
@@ -1015,6 +1089,18 @@ def _run_mcp_proxy(args: argparse.Namespace) -> int:
         )
         header_specs = _header_env_specs(args.upstream_header)
         http_listen = _http_listen_from_args(args)
+        http_oauth = _http_oauth_from_args(args)
+        upstream_oauth = _upstream_oauth_from_args(args)
+        if http_oauth is not None or upstream_oauth is not None:
+            # The same normalisation and checks as a signed configuration.
+            from .mcp_proxy_config import _normalized_http_oauth, _normalized_listen, _normalized_upstream_oauth
+
+            if http_oauth is not None:
+                assert http_listen is not None
+                http_listen = _normalized_listen(http_listen, oauth=True)
+                http_oauth = _normalized_http_oauth(http_oauth, http_listen)
+            if upstream_oauth is not None:
+                upstream_oauth = _normalized_upstream_oauth(upstream_oauth, str(args.upstream_url))
     except (MCPProxyError, MCPCallReceiptError, SigningError, OSError, ValueError) as exc:
         print(f"[ainir proxy] cannot start: {exc}", file=sys.stderr)
         return 2
@@ -1033,6 +1119,8 @@ def _run_mcp_proxy(args: argparse.Namespace) -> int:
         upstream_headers_env=header_specs,
         http_listen=http_listen,
         refusal_format=args.refusal_format,
+        http_oauth=http_oauth,
+        upstream_oauth=upstream_oauth,
     )
 
 
@@ -1103,6 +1191,8 @@ def _run_mcp_proxy_config(args: argparse.Namespace) -> int:
             upstream_url=args.upstream_url,
             upstream_headers_env=_header_env_specs(args.upstream_header),
             http_listen=_http_listen_from_args(args),
+            http_oauth=_http_oauth_from_args(args),
+            upstream_oauth=_upstream_oauth_from_args(args),
         )
         if config["approvers"] and not 0 <= config["approval_wait"] < config["approval_ttl"]:
             raise MCPProxyConfigError("--approval-wait must be >= 0 and shorter than --approval-ttl")

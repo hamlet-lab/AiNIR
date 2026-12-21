@@ -438,8 +438,9 @@ class MCPProxyPolicy:
         *,
         human_consent: bool = False,
         transaction: Mapping[str, Any] | None = None,
+        principal: Mapping[str, Any] | None = None,
     ) -> _Preflight:
-        tool_name, request_summary = self._request_summary(request)
+        tool_name, request_summary = self._request_summary(request, principal)
         envelope: dict[str, Any] | None = None
         context: dict[str, Any] | None = None
         assessment: dict[str, Any] | None = None
@@ -464,14 +465,18 @@ class MCPProxyPolicy:
         return _Preflight(tool_name, request_summary, envelope, context, assessment, error, decision, failed)
 
     @staticmethod
-    def _request_summary(request: Mapping[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    def _request_summary(request: Mapping[str, Any], principal: Mapping[str, Any] | None = None) -> tuple[str | None, dict[str, Any]]:
         params = request.get("params") if isinstance(request.get("params"), Mapping) else {}
         tool_name = params.get("name") if isinstance(params.get("name"), str) else None
-        return tool_name, {
+        summary: dict[str, Any] = {
             "jsonrpc_id": request.get("id") if isinstance(request.get("id"), (str, int)) and not isinstance(request.get("id"), bool) else None,
             "tool_name": tool_name,
             "request_sha256": sha256_json(request),
         }
+        if principal is not None:
+            # Who sent it, as the HTTP listener authenticated them (no token material).
+            summary["principal"] = dict(principal)
+        return tool_name, summary
 
     def refuse_unassessed(self, request: Mapping[str, Any], why: str, failed_check: str) -> ProxyDecision:
         """Refuse a call the transport already shows to be malformed, with a receipt.
@@ -630,6 +635,7 @@ class MCPProxyPolicy:
             "server_id": self.binding.server_id,
             "profile_id": self.profile.profile_id,
             "undo": undo,
+            "requested_by": pre.request_summary.get("principal"),
             "why_review": (
                 "the contract says each call needs a person"
                 if tool.get("decision_mode") == "review_required"
@@ -653,10 +659,16 @@ class MCPProxyPolicy:
 
     # -- decision ----------------------------------------------------------
 
-    def decide(self, request: Mapping[str, Any], descriptor: Mapping[str, Any] | None, protocol_version: Transport) -> ProxyDecision:
+    def decide(
+        self,
+        request: Mapping[str, Any],
+        descriptor: Mapping[str, Any] | None,
+        protocol_version: Transport,
+        principal: Mapping[str, Any] | None = None,
+    ) -> ProxyDecision:
         """Decide a call now.  May return a pending decision (see ``resolve``)."""
 
-        pre = self._preflight(request, descriptor, protocol_version)
+        pre = self._preflight(request, descriptor, protocol_version, principal=principal)
         refused = self._config_refusal(pre)
         if refused is not None:
             return refused
@@ -669,14 +681,14 @@ class MCPProxyPolicy:
         if route.blocked is not None:
             return self._record(pre, forwarded=False, reason=f"{label} refused: {route.blocked}")
         if not route.needs_consent:
-            return self._complete(request, descriptor, protocol_version, pre)
+            return self._complete(request, descriptor, protocol_version, pre, principal=principal)
         assert self.approvals is not None and pre.envelope is not None
         binding = self._call_binding(pre.envelope)
         approval_request, created = self.approvals.find_or_open(binding, self._display(pre, route), self.clock())
         request_id = str(approval_request["request_id"])
         status = self.approvals.status(request_id, self.clock())
         if status.status == "approved":
-            return self._complete(request, descriptor, protocol_version, pre, status)
+            return self._complete(request, descriptor, protocol_version, pre, status, principal=principal)
         if status.status == "denied":
             return self._record(
                 pre, forwarded=False,
@@ -698,6 +710,7 @@ class MCPProxyPolicy:
         protocol_version: Transport,
         request_id: str,
         wait_outcome: str,
+        principal: Mapping[str, Any] | None = None,
     ) -> ProxyDecision:
         """Finish a call that waited for a person.
 
@@ -707,14 +720,14 @@ class MCPProxyPolicy:
 
         assert self.approvals is not None
         status = self.approvals.status(request_id, self.clock())
-        pre = self._preflight(request, descriptor, protocol_version)
+        pre = self._preflight(request, descriptor, protocol_version, principal=principal)
         if self.config_watch is not None and self.config_watch.changed() is not None:
             approval_request = status.request or {"request_id": request_id}
             refused = self._config_refusal(pre, self._review("invalid", approval_request, status.decision))
             assert refused is not None
             return refused
         if status.status == "approved":
-            return self._complete(request, descriptor, protocol_version, pre, status)
+            return self._complete(request, descriptor, protocol_version, pre, status, principal=principal)
         label = f"'{pre.tool_name}'"
         approval_request = status.request or {"request_id": request_id}
         if status.status in {"denied", "expired", "used", "invalid"}:
@@ -739,6 +752,7 @@ class MCPProxyPolicy:
         protocol_version: Transport,
         initial: _Preflight,
         approval: ApprovalStatus | None = None,
+        principal: Mapping[str, Any] | None = None,
     ) -> ProxyDecision:
         """Add a person's consent and/or a transaction, re-assess, forward."""
 
@@ -751,7 +765,7 @@ class MCPProxyPolicy:
             if initial.envelope is None or sha256_json(self._call_binding(initial.envelope)) != approval.request.get("call_binding_sha256"):
                 refused = dict(review, status="invalid")
                 return self._record(initial, forwarded=False, reason=f"{label} refused: approval request {approval.request_id} was for a different call", human_review=refused)
-        consented = self._preflight(request, descriptor, protocol_version, human_consent=approval is not None)
+        consented = self._preflight(request, descriptor, protocol_version, human_consent=approval is not None, principal=principal)
         route = self._route(consented) if consented.failed else None
         transaction: dict[str, Any] | None = None
         final = consented
@@ -766,7 +780,7 @@ class MCPProxyPolicy:
             except (MCPTransactionError, OSError) as exc:
                 refused = None if review is None else dict(review, status="invalid")
                 return self._record(consented, forwarded=False, reason=f"{label} refused: the transaction could not be prepared: {exc}", human_review=refused)
-            final = self._preflight(request, descriptor, protocol_version, human_consent=approval is not None, transaction=transaction)
+            final = self._preflight(request, descriptor, protocol_version, human_consent=approval is not None, transaction=transaction, principal=principal)
             if final.envelope is None or final.envelope.get("envelope_sha256") != transaction.get("envelope_sha256"):
                 self.transactions.discard(str(transaction["snapshot_id"]))
                 return self._record(final, forwarded=False, reason=f"{label} refused: the call changed while its transaction was prepared")
@@ -1238,7 +1252,7 @@ class ProxyRelay:
         descriptor = self.descriptor_for(params.get("name"), envelope_meta(message))
         observed: Transport = transport if transport is not None else channel.protocol_version
         try:
-            decision = self.policy.decide(message, descriptor, observed)
+            decision = self.policy.decide(message, descriptor, observed, getattr(channel, "principal", None))
         except Exception as exc:  # fail closed: no receipt, no forward
             self.note(f"refusing tools/call because no receipt could be recorded: {exc}")
             if "id" in message:
@@ -1342,7 +1356,7 @@ class ProxyRelay:
             if self.closed.is_set() or cancelled.is_set():
                 outcome = "cancelled"
             descriptor = self.descriptor_for(params.get("name"), envelope_meta(message))
-            decision = self.policy.resolve(message, descriptor, observed, approval_request_id, outcome)
+            decision = self.policy.resolve(message, descriptor, observed, approval_request_id, outcome, getattr(channel, "principal", None))
             self.note(f"{_label(decision)}: {decision.reason} [{decision.receipt.get('receipt_id')}]")
             if outcome == "cancelled" and not decision.forwarded:
                 return

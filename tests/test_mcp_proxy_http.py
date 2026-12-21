@@ -125,9 +125,9 @@ def _initialize(server: MCPProxyHTTPServer, headers: dict[str, str] | None = Non
 
 def test_it_refuses_to_listen_beyond_this_machine_without_a_token_and_tls(approved: Path, work: Path) -> None:
     policy = _policy(approved, work)
-    with pytest.raises(MCPProxyHTTPError, match="needs both a bearer token"):
+    with pytest.raises(MCPProxyHTTPError, match="needs authentication"):
         MCPProxyHTTPServer(policy, lambda: StdioUpstream(["true"]), HTTPListenSettings(host="0.0.0.0", port=0))
-    with pytest.raises(MCPProxyHTTPError, match="needs both a bearer token"):
+    with pytest.raises(MCPProxyHTTPError, match="needs authentication"):
         MCPProxyHTTPServer(policy, lambda: StdioUpstream(["true"]), HTTPListenSettings(host="0.0.0.0", port=0, token=TOKEN))
     assert parse_listen("8765") == ("127.0.0.1", 8765)
     assert parse_listen("[::1]:9") == ("::1", 9)
