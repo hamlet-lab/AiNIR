@@ -86,6 +86,33 @@ def test_credentials_are_redacted_and_never_recorded() -> None:
     assert paths == ["/content/0/text", "/structuredContent/note"]
 
 
+@pytest.mark.parametrize("line", [
+    "AWS_SECRET_ACCESS_KEY=demo-not-a-real-key-7f3a9c",
+    "STRIPE_KEY=sk_demo_not_real_51Hx",
+    'export GITHUB_TOKEN="abcdefgh12345"',
+    "db.password: hunter2hunter",
+    '{"api_key": "abcd1234efgh"}',
+])
+def test_credentials_assigned_to_named_settings_are_redacted(line: str) -> None:
+    secret = line.split("=", 1)[-1] if "=" in line else line.split(": ", 1)[-1]
+    secret = secret.strip('"{} ')
+    inspection = inspect_result("tools/call", _text(f"config:\n{line}\nend"), policy=POLICY, tool=TOOL)
+    assert inspection.action == "redacted"
+    assert secret not in canonical_json(inspection.delivered)
+
+
+@pytest.mark.parametrize("line", [
+    "max_tokens=4096",
+    "tokens_used=12345678",
+    "Token count: 12345678",
+    "keyboard=mechanical123",
+    "the key: remember to lock up",
+])
+def test_ordinary_settings_are_not_mistaken_for_credentials(line: str) -> None:
+    inspection = inspect_result("tools/call", _text(line), policy=POLICY, tool=TOOL)
+    assert inspection.action == "delivered"
+
+
 def test_a_profile_can_withhold_results_that_hold_credentials() -> None:
     inspection = inspect_result("tools/call", _text(GITHUB_TOKEN), policy=ResultPolicy(credentials="withhold"), tool=TOOL, label="'t'")
     assert inspection.action == "withheld"
