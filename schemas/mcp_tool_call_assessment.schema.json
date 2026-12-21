@@ -167,6 +167,26 @@
     },
     "production_runtime_ready": {
       "const": false
+    },
+    "escalation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "untrusted_receipt_ids"
+      ],
+      "description": "Why a call needs a person although its contract would allow it.",
+      "properties": {
+        "reason": {
+          "const": "provenance.untrusted_content"
+        },
+        "untrusted_receipt_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     }
   },
   "allOf": [

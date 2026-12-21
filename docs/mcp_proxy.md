@@ -11,7 +11,7 @@ flowchart LR
 
 Every `tools/call` is assessed with the same preflight as `ainir mcp assess`, under a profile approved with `ainir mcp approve`. A call that passes is forwarded byte-for-byte. A call that does not pass never reaches the server: the client gets an MCP error that says why. A call that needs a person's approval waits until a person you named approves it from a separate command. Each decision, forwarded or refused, gets a signed receipt.
 
-All other traffic (`initialize`, `tools/list`, resources, prompts, notifications and server-to-client requests) passes through unchanged.
+Everything that comes back from a tool call, a resource read or a prompt is inspected before the client sees it (see [What comes back](#what-comes-back-result-inspection)). All other traffic (`initialize`, `tools/list`, notifications and server-to-client requests) passes through unchanged.
 
 ## See it stop an attack
 
@@ -60,13 +60,22 @@ The profile comes from your server's own `tools/list` response: save it, run `ai
 
 ### Check it in your desktop app
 
-The proxy is tested in CI with the official MCP client SDKs (Python and TypeScript) and the reference filesystem server, over stdio and Streamable HTTP (`tests/test_mcp_real_clients.py`). A desktop app such as Claude Desktop cannot run in CI, so check it once yourself:
+Most problems with a desktop app are in its server entry: a command the app cannot find (apps do not read your shell's `PATH`), a different Python, or a configuration the proxy refuses. Two commands take that guesswork away:
 
-1. Point the app's server entry at the proxy as above and restart the app.
-2. Ask it to list the server's tools: they should all appear.
-3. Ask it to read a note: it should work, and `ainir mcp receipts verify <receipts dir>` should show one more `passed` receipt.
-4. Ask it to delete a note: the app should wait, then show AiNIR's refusal or approval message; with an approver configured, `ainir mcp approvals list` shows the request.
-5. If the app shows an error at start-up that says the server negotiated a protocol version the profile does not cover, draft the profile again (new drafts cover every revision below) or add `--protocol-version` for that revision.
+```bash
+# Add the entry (absolute interpreter path, -I, your signed configuration); other servers are kept, the old file saved as .bak
+ainir mcp desktop-config --app claude-desktop --name notes --config ~/.ainir/notes-proxy.json --write
+# Start the entry exactly as the app will (its command, arguments and environment) and speak MCP to it
+ainir mcp doctor --app claude-desktop --name notes --call notes.read --arguments '{"path": "welcome.md"}'
+```
+
+`--app` is `claude-desktop`, `cursor`, `vscode` or `claude-code`; each keeps its file in its usual place (`--app-config` names another). `doctor` offers `initialize` as an app does (protocol `2025-06-18`), lists the tools, makes the optional call through the proxy's gate, shows what the proxy printed at start (signed configuration, profile, receipts) and names common mistakes in the entry. For the separate-user setup, `desktop-config --run-as ainir-proxy --wrapper /usr/local/bin/ainir-notes-proxy` writes the `sudo` line below.
+
+What is tested where:
+
+- **CI:** the official Python and TypeScript MCP client SDKs drive the proxy against the reference filesystem server and an SDK-built HTTP server, over stdio and Streamable HTTP (`tests/test_mcp_real_clients.py`); `desktop-config` and `doctor` run for all four app formats (`tests/test_mcp_desktop.py`).
+- **Checked by hand:** Claude Code (2.1) lists the proxy as connected (`claude mcp list`) when started from a signed configuration through the entry `desktop-config` writes.
+- **Not run:** Claude Desktop, Cursor and VS Code themselves; they need a desktop session. Once `doctor` passes, check the app itself: ask it to list the tools, read a note (`ainir mcp receipts verify` shows one more `passed`), and delete a note (it waits; `ainir mcp approvals list` shows the request). If the app reports at start-up that the server negotiated a protocol version the profile does not cover, draft the profile again or add `--protocol-version` for that revision.
 
 ### Protocol versions
 
@@ -99,9 +108,37 @@ The client connects to `http://127.0.0.1:8765/mcp`. Both the session style of th
 - the bearer token from `--http-token-file` (at least 32 characters, in a file only you can read), when one is set;
 - for `2026-07-28`, that the routing headers (`Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`) match the body exactly; a mismatch is refused with a receipt (`transport.headers_match_body`), so a gateway that routes on headers cannot be shown a different call than the one AiNIR assessed.
 
-Listening on anything other than a loopback address requires both `--http-token-file` and TLS (`--tls-cert`, `--tls-key`); the proxy refuses to start otherwise. Batches are refused, as on stdio.
+Listening on anything other than a loopback address requires authentication (OAuth, below, or `--http-token-file`) and TLS (`--tls-cert`, `--tls-key`); the proxy refuses to start otherwise. Batches are refused, as on stdio.
 
-All of these go into a signed configuration the same way (`ainir mcp proxy-config create … --upstream-url … --listen …`); such configurations carry the contract `ainir.mcp-proxy-config.v2`, and stdio-only configurations stay `v1`. Receipts record the transport (`transport.kind`, the hashed upstream URL and origin, and `client_transport`). Several proxy processes may share one receipt directory, for example a stdio and an HTTP proxy for the same server: appends take a file lock and continue the chain from its real end.
+### OAuth
+
+The listener can require OAuth 2.1 access tokens the way the [MCP authorization spec](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization) describes, so an MCP client that supports OAuth signs in by itself:
+
+```bash
+ainir mcp proxy --config … # or, in trial mode:
+ainir mcp proxy --profile /tmp/notes/approved --listen 0.0.0.0:8443 --tls-cert cert.pem --tls-key key.pem \
+  --oauth-issuer https://auth.example.com --oauth-resource https://notes-proxy.example.com/mcp --oauth-scope notes \
+  -- python examples/mcp_proxy/notes_server.py --notes-dir /tmp/notes/files
+```
+
+- **Discovery.** The proxy publishes Protected Resource Metadata (RFC 9728) at `/.well-known/oauth-protected-resource` (and under the listen path). A request without a valid token gets `401` with `WWW-Authenticate: Bearer resource_metadata="…"`, which points the client to the authorization server.
+- **Token checks.** Every request's token must be a JWT access token (RFC 9068, `typ: at+jwt`; `--oauth-accept-jwt-typ` also accepts `JWT` for servers that do not set it) signed with one of the authorization server's keys (fetched from its metadata or `--oauth-jwks-uri`, refetched when it rotates keys, or a pinned `--oauth-jwks-file` whose hash the signed configuration holds). It must be issued by `--oauth-issuer`, name this proxy (`--oauth-resource`, default the listen URL) as its audience (RFC 8707), so a token minted for another service is refused, be within its lifetime, and carry every `--oauth-scope` (otherwise `403 insufficient_scope`). `RS256`, `PS256`, `ES256` and `EdDSA` are accepted; `none` and HMAC are not.
+- **Who called.** Each call receipt records the token's subject, client id, scopes and token id under `request.principal` (never the token). An MCP session belongs to the subject and client that opened it: another token cannot use or close it.
+- **No token passthrough.** The client's token never goes to the upstream server.
+
+**An upstream that needs OAuth.** The proxy gets its own token with the client-credentials grant, asks for the upstream URL as the resource, caches it and fetches a new one when the server answers `401`:
+
+```bash
+ainir mcp proxy … --upstream-url https://notes.example.com/mcp \
+  --upstream-oauth-issuer https://auth.example.com --upstream-oauth-client-id ainir-proxy \
+  --upstream-oauth-client-secret-file ~/.ainir/upstream_secret --upstream-oauth-scope notes
+```
+
+The secret file must be private to the proxy's user; the secret is never written into the configuration.
+
+CI runs the official MCP Python SDK client's own OAuth flow (discovery, dynamic client registration, PKCE, resource indicator) against the proxy, and OAuth on both sides at once from a signed configuration (`tests/test_mcp_oauth.py`, `tests/test_mcp_real_clients.py`), with a small authorization server in `tests/support/oauth_server.py`.
+
+All of these go into a signed configuration the same way (`ainir mcp proxy-config create … --upstream-url … --listen … --oauth-issuer …`); configurations with HTTP settings carry the contract `ainir.mcp-proxy-config.v2`, with OAuth `v3`, and stdio-only configurations stay `v1`. Receipts record the transport (`transport.kind`, the hashed upstream URL and origin, and `client_transport`). Several proxy processes may share one receipt directory, for example a stdio and an HTTP proxy for the same server: appends take a file lock and continue the chain from its real end.
 
 ## What the proxy decides, and on what basis
 
@@ -121,6 +158,26 @@ The proxy is the host for AiNIR's preflight, so it has to supply the host observ
 In practice this means the proxy forwards calls to reviewed read-only and allow-listed tools on its own, holds `review_required` calls until a person approves them, and refuses the rest. The proxy never invents consent or a transaction it does not have: consent comes from the reviewer's `allow` decision or a person's signature, and a transaction is a real snapshot on disk.
 
 The proxy fails closed. If a receipt cannot be written, the call is refused, not forwarded. JSON-RPC batches are refused. If the profile is a draft, fails validation, or its `approval.json` fails its self-hash or names another profile, the proxy does not start.
+
+## What comes back: result inspection
+
+A call that passed can still bring back something the client should not see. Before a `tools/call` result, a `resources/read` answer or a `prompts/get` answer reaches the client, the proxy checks:
+
+| Check | What happens when it fails |
+| --- | --- |
+| **Shape**: a well-formed MCP result, made only of the content types the spec defines | withheld |
+| **Declared output**: when the reviewed descriptor has an `outputSchema`, `structuredContent` is present and matches it | withheld |
+| **Size**: at most the tool's `max_result_bytes` (default 1 MiB) | withheld |
+| **Content types**: only the tool's `result_content_types` (default: all) | withheld |
+| **Credentials**: text that looks like a private key, bearer token, provider API key, JWT or `password=…` | redacted (`[redacted by AiNIR: looked like a credential]`), or withheld when the profile's `policies.results.credentials` is `withhold` |
+
+A withheld tool result reaches the client as an `isError` result that says why; a withheld resource or prompt as a JSON-RPC error. Images, audio and blobs cannot be scanned for credentials; the receipt says so.
+
+**Untrusted content.** A result can carry instructions someone else wrote: a web page, an email, a file from outside. Matching words cannot tell those apart from data, so the proxy does not try. Instead each tool's results are labelled `trusted` or `untrusted` in the reviewed profile (`result_trust`), and once the session has read untrusted content, every call that is not read-only needs a person's approval, whatever the tool's decision mode. Reading stays possible. `ainir mcp draft` proposes `untrusted` for network tools and for tools whose descriptor does not say `openWorldHint: false` (MCP's default for that hint is true); marking such a tool `trusted` is recorded as a risk reduction that needs a justification. Resources and prompts are `untrusted` unless `policies.results.resources_and_prompts` says otherwise. The approval request says why it was asked (`why: this session has read untrusted content …`).
+
+That state is part of each call's host context (`provenance`, with the receipts of the untrusted results), so the assessment that escalated the call can be replayed, and it survives a restart: on start the proxy reads the receipt log and treats the session as having read untrusted content if it did within `policies.results.untrusted_window_seconds` (default one day). An HTTP proxy keeps one such state for everything it serves.
+
+**Result receipts.** Each inspected result gets its own signed receipt (`AiNIRMCPResultReceipt`, `ainir.mcp-result-receipt.v1`) in the same hash chain as the call receipts: which call it answers, the hash and size of the result and of what was delivered, the checks and their outcome, the trust label. Never the content. `ainir mcp receipts verify` checks that every result answers an earlier forwarded call, only once, and that its outcome matches its checks.
 
 ## What a refusal looks like
 
@@ -269,9 +326,9 @@ youruser    ALL=(ainir-proxy) /usr/local/bin/ainir mcp approvals *
 
 In the agent's MCP client config, the server command becomes `sudo -n -u ainir-proxy -H /usr/local/bin/ainir-notes-proxy`. You approve from your own terminal with `sudo -u ainir-proxy -H ainir mcp approvals approve <request id> --approver alice` (sudo asks for your password, then AiNIR for alice's passphrase). Keep sudo's default of remembering your password per terminal (`timestamp_type=tty`), so a process without your terminal cannot reuse it.
 
-`scripts/check_separate_os_user.py` builds exactly this setup with three real users on a throwaway Linux machine and runs in CI (`separate-os-user-setup`). As the agent it checks that it cannot read the approver key or the receipt signing key; cannot change the signed configuration, the trust file, or the approval and receipt stores; cannot read, list or delete the workspace directly; cannot start the server, a shell or `ainir mcp approvals` as `ainir-proxy`, or pass arguments to the wrapper; cannot stop the running proxy or read its memory. Then it runs the flow: tools are listed and a read passes through the proxy, a delete waits and does not happen, the person sees the request, a wrong passphrase approves nothing, the right one approves it, the same delete goes through once and another delete does not, and the receipts verify with `--require-signed-config` and alice's key. Do not run it on a computer you use; it creates users and sudo rules.
+`scripts/check_separate_os_user.py` builds exactly this setup with three real users on a throwaway Linux or macOS machine and runs in CI on both (`separate-os-user-setup`, `separate-os-user-setup-macos`). As the agent it checks that it cannot read the approver key or the receipt signing key; cannot change the signed configuration, the trust file, or the approval and receipt stores; cannot read, list or delete the workspace directly; cannot start the server, a shell or `ainir mcp approvals` as `ainir-proxy`, or pass arguments to the wrapper; cannot stop the running proxy or read its memory or its environment (the same look as root must see it, so the check is not empty). Then it runs the flow: tools are listed and a read passes through the proxy, a delete waits and does not happen, the person sees the request, a wrong passphrase approves nothing, the right one approves it, the same delete goes through once and another delete does not, and the receipts verify with `--require-signed-config` and alice's key. Do not run it on a computer you use; it creates users and sudo rules.
 
-On macOS the same works with users made in System Settings or `sysadminctl` and the same sudoers rules; it is not tested in CI. On Windows, run the proxy under its own account (for example with a scheduled task or a service account) and keep its `.ainir` directory private to that account: the proxy checks Windows access lists itself and refuses to start if anyone other than its own account, `SYSTEM` or `Administrators` can change the trust file, the configuration, the stores or their folders, or read a key or token. Windows has no equivalent of the sudo rule above built in, so how the agent's account starts the proxy is up to you.
+On macOS the same works: the script makes the users with `dscl` (no login shell, hidden), keeps the paths under `/private/var` and `/usr/local` because `/` is read-only, and uses the same sudoers rules; Python and AiNIR must be installed where the other users can run them but not change them. On Windows, run the proxy under its own account (for example with a scheduled task or a service account) and keep its `.ainir` directory private to that account: the proxy checks Windows access lists itself and refuses to start if anyone other than its own account, `SYSTEM` or `Administrators` can change the trust file, the configuration, the stores or their folders, or read a key or token. Windows has no equivalent of the sudo rule above built in, so how the agent's account starts the proxy is up to you.
 
 ## What no tool-call gateway can stop
 
@@ -294,10 +351,11 @@ ainir mcp receipts replay ~/.ainir/receipts/example.notes.v1 --profile /tmp/note
 
 ## Limits
 
-- **HTTP is a transport, not an authentication system.** The listening side checks one bearer token, `Host` and `Origin`; it does not do OAuth. Put it on loopback, or behind TLS with a token, as the proxy enforces.
-- **Calls, not results.** The proxy decides whether a call may run. It does not inspect what the tool returns.
+- **OAuth is JWT access tokens and client credentials.** The listener checks JWT access tokens against the authorization server's keys; opaque tokens that need introspection (RFC 7662) are not supported. For an upstream, the proxy gets tokens with the client-credentials grant; it does not run the interactive authorization-code flow itself.
+- **Credential scanning is pattern matching.** It catches the common formats (private keys, bearer tokens, provider API keys, JWTs, `password=…`), not every secret, and cannot look inside images or blobs. Untrusted content is handled structurally instead: after it, changes need a person.
+- **Untrusted content is tracked per proxy.** One proxy process (one stdio session, or everything one HTTP proxy serves) shares one state, and it is not cleared before its window ends, short of using a new receipt directory.
 - **Approvals live on one machine.** The approval store is a local directory. Open requests survive a restart: the proxy signs each request with its receipt key and, on start, picks up the ones that are intact, signed by that key, unused and not expired. A damaged or planted request is ignored and never honoured; the same call then opens a new one. A used marker that is damaged still counts as used.
 - **Snapshots are files, not a database transaction.** A rollback restores the files a call named. It cannot undo effects a tool has outside them.
-- **Tested with the official SDK clients, not every app.** CI drives the proxy with the official Python and TypeScript MCP clients and the reference filesystem server. Desktop apps are not run in CI (see "Check it in your desktop app"). Clients that send JSON-RPC batches will see those batches refused.
+- **Tested with the official SDK clients, not every app.** CI drives the proxy with the official Python and TypeScript MCP clients, the reference filesystem server and the desktop apps' configuration formats; Claude Code was checked by hand. Claude Desktop, Cursor and VS Code are not run (see "Check it in your desktop app"). Clients that send JSON-RPC batches will see those batches refused.
 - **Paths are checked as the profile describes them.** With the reference filesystem server, an absolute path inside the workspace and `create_directory` are refused, because the drafted contracts resolve relative paths and snapshot files, not folders. Adjust the profile if you need them.
 - **Not a production runtime.** Receipts keep `production_runtime_ready: false`, like every other AiNIR RC artifact.

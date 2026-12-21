@@ -27,6 +27,7 @@ PUBLIC_SCHEMA_NAMES: tuple[str, ...] = (
     "mcp_call_receipt.schema.json",
     "mcp_host_context.schema.json",
     "mcp_profile_approval_record.schema.json",
+    "mcp_result_receipt.schema.json",
     "mcp_tool_call_assessment.schema.json",
     "mcp_tool_call_conformance_pack.schema.json",
     "mcp_tool_call_conformance_report.schema.json",
