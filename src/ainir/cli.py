@@ -464,6 +464,22 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_transactions_rollback = mcp_transactions_sub.add_parser("rollback", help="restore the files a call changed")
     mcp_transactions_rollback.add_argument("snapshot_id")
     mcp_transactions_rollback.add_argument("--workspace-root", required=True)
+    mcp_desktop_config = mcp_sub.add_parser("desktop-config", help="add the proxy to a desktop MCP app's configuration (Claude Desktop, Cursor, VS Code, Claude Code)")
+    mcp_desktop_config.add_argument("--app", required=True, choices=["claude-desktop", "cursor", "vscode", "claude-code"])
+    mcp_desktop_config.add_argument("--name", required=True, help="the server's name in the app")
+    mcp_desktop_config.add_argument("--config", default=None, help="signed proxy configuration the app should start the proxy with")
+    mcp_desktop_config.add_argument("--trust", default=None, help="trust file (default: ~/.ainir/trusted_config_signers.json)")
+    mcp_desktop_config.add_argument("--run-as", default=None, help="separate-user setup: the proxy user the app starts the wrapper as (with --wrapper)")
+    mcp_desktop_config.add_argument("--wrapper", default=None, help="separate-user setup: the root-owned wrapper script from the docs")
+    mcp_desktop_config.add_argument("--app-config", default=None, help="the app's configuration file (default: where the app keeps it)")
+    mcp_desktop_config.add_argument("--write", action="store_true", help="write the entry into the app's file (other servers are kept; the old file is saved as .bak)")
+    mcp_doctor = mcp_sub.add_parser("doctor", help="start a desktop app's server entry exactly as the app would and check it speaks MCP")
+    mcp_doctor.add_argument("--app", required=True, choices=["claude-desktop", "cursor", "vscode", "claude-code"])
+    mcp_doctor.add_argument("--name", required=True, help="the server's name in the app")
+    mcp_doctor.add_argument("--app-config", default=None, help="the app's configuration file (default: where the app keeps it)")
+    mcp_doctor.add_argument("--call", default=None, metavar="TOOL", help="also make one tools/call (it goes through the proxy's gate like any other)")
+    mcp_doctor.add_argument("--arguments", default="{}", help="JSON arguments for --call")
+    mcp_doctor.add_argument("--json", action="store_true")
     mcp_receipts = mcp_sub.add_parser("receipts", help="verify or replay MCP proxy decision receipts")
     mcp_receipts_sub = mcp_receipts.add_subparsers(dest="mcp_receipts_command", required=True)
     mcp_receipts_verify = mcp_receipts_sub.add_parser("verify", help="check signatures, self-hashes and the hash chain of a receipt log")
@@ -1122,6 +1138,53 @@ def _run_mcp_proxy(args: argparse.Namespace) -> int:
         http_oauth=http_oauth,
         upstream_oauth=upstream_oauth,
     )
+
+
+def _run_mcp_desktop(args: argparse.Namespace) -> int:
+    from .mcp_desktop import APPS, MCPDesktopError, default_config_path, doctor, server_entry, write_entry
+
+    try:
+        if args.mcp_command == "desktop-config":
+            trust = args.trust
+            if args.config and trust is None:
+                from .mcp_proxy_config import default_trust_file
+
+                trust = str(default_trust_file())
+            entry = server_entry(args.app, config=args.config, trust=trust, run_as=args.run_as, wrapper=args.wrapper)
+            key = APPS[args.app]["key"]
+            if args.write:
+                target = write_entry(args.app, args.name, entry, args.app_config)
+                print(f"wrote {args.name!r} into {target}; restart {APPS[args.app]['label']} and check it with:")
+                print(f"  ainir mcp doctor --app {args.app} --name {args.name}" + (f" --app-config {target}" if args.app_config else ""))
+            else:
+                target = Path(args.app_config) if args.app_config else default_config_path(args.app)
+                print(f"# add this to {target} (or run again with --write):")
+                print(json.dumps({key: {args.name: entry}}, indent=2, ensure_ascii=False))
+            return 0
+        call = None
+        if args.call:
+            call = (args.call, json.loads(args.arguments))
+        report = doctor(args.app, args.name, path=args.app_config, call=call)
+    except (MCPDesktopError, json.JSONDecodeError, OSError) as exc:
+        print(f"[failed] {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report.as_dict(), indent=2, ensure_ascii=False))
+    else:
+        print(f"mcp_doctor: {'passed' if report.ok else 'failed'}")
+        print(f"entry:    {report.config_path}")
+        print(f"command:  {' '.join(report.command)}")
+        if report.server_info:
+            print(f"server:   {report.server_info.get('name')} {report.server_info.get('version', '')} (MCP {report.protocol_version})")
+        if report.tools:
+            print(f"tools:    {len(report.tools)}: {', '.join(report.tools)}")
+        if report.call is not None:
+            print(f"call:     {json.dumps(report.call, ensure_ascii=False)[:400]}")
+        for finding in report.findings:
+            print(f"[note] {finding}")
+        for line in report.proxy_log:
+            print(f"  | {line}")
+    return 0 if report.ok else 1
 
 
 def _run_mcp_proxy_config(args: argparse.Namespace) -> int:
@@ -1827,6 +1890,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "mcp" and args.mcp_command == "transactions":
         return _run_mcp_transactions(args)
 
+    if args.command == "mcp" and args.mcp_command in {"desktop-config", "doctor"}:
+        return _run_mcp_desktop(args)
     if args.command == "mcp" and args.mcp_command == "receipts":
         return _run_mcp_receipts(args)
 

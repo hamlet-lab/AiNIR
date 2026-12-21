@@ -51,6 +51,10 @@ For every forwarded call that was not allowed by the profile alone, `verify` rec
 
 These fields are optional, so receipts written before them still verify.
 
+### Result receipts in the log
+
+The same file also holds one result receipt (contract `ainir.mcp-result-receipt.v1`, kind `AiNIRMCPResultReceipt`) for every tool result, resource or prompt the proxy inspected (see [`mcp_proxy.md#what-comes-back-result-inspection`](mcp_proxy.md#what-comes-back-result-inspection)). It sits in the same hash chain, is signed with the same key, and records the call receipt it answers, the hash and size of the result and of what was delivered, the checks and their outcome (`delivered`, `redacted` or `withheld`) and the trust label. It never holds the content. `verify` checks that each tool result answers an earlier forwarded call, only once, and that its outcome matches its checks; `replay` skips result receipts, which carry no decision to re-run. Code that expects only call receipts should read a log with `load_mcp_call_decisions`.
+
 ## What a signature proves, and what it does not
 
 - **Integrity, always.** A valid signature means the receipt is exactly what the key's holder signed.

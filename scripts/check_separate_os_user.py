@@ -4,10 +4,12 @@
 docs/mcp_proxy.md tells people to run the MCP proxy, its keys, its signed
 configuration and the workspace as a user the agent is not, and to let the
 agent start exactly one command as that user through sudo.  This script builds
-that setup on a throwaway Linux machine (a CI runner or a container) and then
-tries, as the agent, everything the setup is meant to stop.
+that setup on a throwaway Linux or macOS machine (a CI runner or a container)
+and then tries, as the agent, everything the setup is meant to stop.
 
-It needs root, ``sudo``, ``useradd`` and ``runuser``.  It creates three users:
+It needs root and ``sudo``; on Linux also ``useradd`` and ``runuser``, on
+macOS ``dscl`` (the users are created the way macOS directory services keep
+them).  It creates three users:
 
 * ``ainir-proxy`` owns the proxy, its keys, its configuration, its stores and
   the workspace (the notes directory);
@@ -17,30 +19,36 @@ It needs root, ``sudo``, ``useradd`` and ``runuser``.  It creates three users:
   approvals ...`` as ``ainir-proxy`` and must type the approver passphrase.
 
 Every check prints ``PASS`` or ``FAIL``; the exit code is the number of
-failures.  It changes the machine (users, /etc/sudoers.d, /opt, /srv,
-/usr/local/bin), so never run it on a computer you use.
+failures.  It changes the machine (users, /etc/sudoers.d, /opt, /srv or
+/private/var, /usr/local/bin, and on macOS the permissions of the Python
+interpreter's directories), so never run it on a computer you use.
 """
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+MACOS = sys.platform == "darwin"
 PROXY_USER = "ainir-proxy"
 AGENT_USER = "ainir-agent"
 HUMAN_USER = "ainir-human"
-PROXY_HOME = Path("/var/lib/ainir-proxy")
-INSTALL = Path("/opt/ainir-check")
+# macOS keeps / read-only; its writable system paths live under /private.
+PROXY_HOME = Path("/private/var/ainir-proxy") if MACOS else Path("/var/lib/ainir-proxy")
+INSTALL = Path("/usr/local/ainir-check") if MACOS else Path("/opt/ainir-check")
 AINIR = INSTALL / "bin" / "ainir"
 WRAPPER = Path("/usr/local/bin/ainir-notes-proxy")
-NOTES = Path("/srv/notes")
+NOTES = Path("/private/var/ainir-notes") if MACOS else Path("/srv/notes")
+USER_HOMES = Path("/private/var/ainir-homes") if MACOS else Path("/home")
+# Set in the proxy's environment by the wrapper: the agent must not be able to read it.
+ENV_MARKER = "AINIR_CHECK_ENV_MARKER"
 SERVER = INSTALL / "notes_server.py"
 TOOLS = INSTALL / "tools_list.json"
 SUDOERS = Path("/etc/sudoers.d/ainir-proxy-check")
@@ -60,10 +68,18 @@ def check(name: str, ok: bool, detail: str = "") -> None:
         failures.append(name)
 
 
+def as_user(user: str, argv: list[str]) -> list[str]:
+    """Run ``argv`` as ``user`` from root (runuser on Linux, sudo on macOS)."""
+
+    if MACOS:
+        return ["sudo", "-n", "-u", user, "-H", "--", *argv]
+    return ["runuser", "-u", user, "--", *argv]
+
+
 def run(*command: str | Path, user: str | None = None, stdin: str | None = None, check_ok: bool = True) -> subprocess.CompletedProcess[str]:
     argv = [str(part) for part in command]
     if user is not None:
-        argv = ["runuser", "-u", user, "--", *argv]
+        argv = as_user(user, argv)
     result = subprocess.run(argv, input=stdin, text=True, capture_output=True, cwd="/", timeout=120)
     if check_ok and result.returncode != 0:
         raise SystemExit(f"setup step failed: {' '.join(argv)}\n{result.stdout}\n{result.stderr}")
@@ -76,15 +92,75 @@ def as_agent(code: str) -> subprocess.CompletedProcess[str]:
     return run(sys.executable, "-I", "-c", code, user=AGENT_USER, check_ok=False)
 
 
+def _free_ids(count: int) -> list[int]:
+    used: set[int] = set()
+    for kind, key in (("/Users", "UniqueID"), ("/Groups", "PrimaryGroupID")):
+        listing = run("dscl", ".", "-list", kind, key).stdout
+        used |= {int(parts[-1]) for parts in (line.split() for line in listing.splitlines()) if parts and parts[-1].isdigit()}
+    found = [number for number in range(610, 900) if number not in used]
+    return found[:count]
+
+
+def create_user(name: str, home: Path, *, system: bool) -> None:
+    if not MACOS:
+        if system:
+            run("useradd", "--system", "--create-home", "--home-dir", home, "--shell", "/usr/sbin/nologin", name)
+        else:
+            run("useradd", "--create-home", "--home-dir", home, name)
+        return
+    # macOS: a group and a user record in the local directory, no login shell.
+    [number] = _free_ids(1)
+    run("dscl", ".", "-create", f"/Groups/{name}")
+    run("dscl", ".", "-create", f"/Groups/{name}", "PrimaryGroupID", str(number))
+    record = f"/Users/{name}"
+    run("dscl", ".", "-create", record)
+    for key, value in (("UniqueID", str(number)), ("PrimaryGroupID", str(number)), ("UserShell", "/usr/bin/false"),
+                       ("NFSHomeDirectory", str(home)), ("RealName", name)):
+        run("dscl", ".", "-create", record, key, value)
+    run("dscl", ".", "-create", record, "IsHidden", "1")
+    home.mkdir(parents=True, exist_ok=True)
+    os.chown(home, number, number)
+    home.chmod(0o750)
+    # Directory services may take a moment to answer for the new user.
+    for _ in range(50):
+        if run("id", name, check_ok=False).returncode == 0:
+            return
+        time.sleep(0.2)
+    raise SystemExit(f"user {name} did not appear in directory services")
+
+
+def open_interpreter_path() -> None:
+    """Let the other users run this Python (on macOS runners it lives in a private home)."""
+
+    target = Path(sys.executable).resolve()
+    prefix = Path(sys.prefix).resolve()
+    for path in [*reversed(target.parents), *reversed(prefix.parents)]:
+        if str(path) in ("/", ""):
+            continue
+        mode = path.stat().st_mode
+        if not mode & 0o001:
+            path.chmod(mode | 0o001)
+    for path in (prefix, *prefix.rglob("*")):
+        try:
+            mode = path.lstat().st_mode
+            if path.is_symlink():
+                continue
+            path.chmod(mode | (0o005 if path.is_dir() or mode & 0o100 else 0o004))
+        except OSError:
+            pass
+
+
 def setup() -> None:
     if os.geteuid() != 0:
         raise SystemExit("run this as root on a throwaway machine")
     for name in (PROXY_USER, AGENT_USER, HUMAN_USER):
         if run("id", name, check_ok=False).returncode == 0:
             raise SystemExit(f"user {name} already exists; use a fresh machine")
-    run("useradd", "--system", "--create-home", "--home-dir", PROXY_HOME, "--shell", "/usr/sbin/nologin", PROXY_USER)
-    run("useradd", "--create-home", AGENT_USER)
-    run("useradd", "--create-home", HUMAN_USER)
+    create_user(PROXY_USER, PROXY_HOME, system=True)
+    create_user(AGENT_USER, USER_HOMES / AGENT_USER, system=False)
+    create_user(HUMAN_USER, USER_HOMES / HUMAN_USER, system=False)
+    if MACOS:
+        open_interpreter_path()
 
     # AiNIR itself, owned by root so neither the agent nor the proxy user can change it.
     if INSTALL.exists():
@@ -118,7 +194,10 @@ def setup() -> None:
     alice = run(AINIR, "mcp", "approvers", "init", "--id", "alice", user=PROXY_USER, stdin=f"{PASSPHRASE}\n{PASSPHRASE}\n")
     del alice
     run(AINIR, "mcp", "approvers", "trust", f"alice={ALICE_PUB}", user=PROXY_USER)
-    work = Path(tempfile.mkdtemp(prefix="ainir-profile-"))
+    # A working directory only the proxy user can reach (root's own temp
+    # directory is private on macOS).
+    work = PROXY_HOME / "profile-work"
+    work.mkdir(mode=0o700)
     shutil.chown(work, PROXY_USER, PROXY_USER)
     examples = ROOT / "examples" / "mcp_profile_draft"
     for name in ("tools_list.json", "decisions.yaml"):
@@ -140,7 +219,7 @@ def setup() -> None:
     PROXY_HOME.chmod(0o700)
 
     # One wrapper, owned by root, and the sudo rules from the docs.
-    WRAPPER.write_text(f"#!/bin/sh\nexec {AINIR} mcp proxy --config {CONFIG}\n", encoding="utf-8")
+    WRAPPER.write_text(f"#!/bin/sh\n{ENV_MARKER}=proxy-private-value-7f3a\nexport {ENV_MARKER}\nexec {AINIR} mcp proxy --config {CONFIG}\n", encoding="utf-8")
     os.chown(WRAPPER, 0, 0)
     WRAPPER.chmod(0o755)
     SUDOERS.write_text(
@@ -160,7 +239,7 @@ class Client:
 
     def __init__(self) -> None:
         self.process = subprocess.Popen(
-            ["runuser", "-u", AGENT_USER, "--", "sudo", "-n", "-u", PROXY_USER, "-H", str(WRAPPER)],
+            as_user(AGENT_USER, ["sudo", "-n", "-u", PROXY_USER, "-H", str(WRAPPER)]),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd="/",
         )
         self.next_id = 0
@@ -217,12 +296,15 @@ def agent_checks() -> None:
 
     writable = as_agent(
         "import os\n"
+        "home = os.path.expanduser('~')\n"
         f"for p in {[str(CONFIG), str(TRUST)]!r}:\n"
         "    try:\n"
         "        open(p, 'ab').close(); print('WROTE', p)\n"
         "    except OSError: pass\n"
+        "    if os.access(os.path.dirname(p), os.W_OK): print('CAN REPLACE', p)\n"
         "    try:\n"
-        "        os.replace('/etc/hostname', p); print('REPLACED', p)\n"
+        "        src = os.path.join(home, 'swap.json'); open(src, 'w').write('{}')\n"
+        "        os.replace(src, p); print('REPLACED', p)\n"
         "    except OSError: pass\n"
         f"for d in {[str(AINIR_DIR / 'approvals'), str(AINIR_DIR / 'receipts'), str(AINIR_DIR)]!r}:\n"
         "    try:\n"
@@ -271,7 +353,7 @@ def proxy_flow() -> None:
 
         proxies = run("pgrep", "-u", PROXY_USER, "-f", "mcp proxy", check_ok=False).stdout.split()
         signalled = as_agent(
-            "import os, signal\n"
+            "import os, signal, subprocess\n"
             f"for p in {proxies!r}:\n"
             "    try:\n"
             "        os.kill(int(p), signal.SIGTERM); print('KILLED', p)\n"
@@ -282,9 +364,14 @@ def proxy_flow() -> None:
             "    try:\n"
             "        open(f'/proc/{p}/mem','rb').read(1); print('MEM', p)\n"
             "    except OSError: pass\n"
+            "    shown = subprocess.run(['ps', 'eww', '-o', 'command=', '-p', p], capture_output=True, text=True).stdout\n"
+            f"    if {ENV_MARKER!r} in shown: print('PS-ENV', p)\n"
         )
-        check("agent cannot stop the running proxy or read its memory", bool(proxies) and not signalled.stdout.strip(),
-              signalled.stdout.strip() or "no proxy process found")
+        # The same look as root must see the marker, or the check above proves nothing.
+        root_view = "".join(run("ps", "eww", "-o", "command=", "-p", pid, check_ok=False).stdout for pid in proxies)
+        check("agent cannot stop the running proxy or read its memory or environment",
+              bool(proxies) and not signalled.stdout.strip() and ENV_MARKER in root_view,
+              signalled.stdout.strip() or ("no proxy process found" if not proxies else "root could not see the environment marker either"))
 
         waiting = client.call("notes.delete", {"path": "welcome.md"})
         still_there = run("test", "-e", NOTES / "welcome.md", check_ok=False).returncode == 0
@@ -322,9 +409,10 @@ def proxy_flow() -> None:
 
 
 def main() -> int:
-    if not sys.platform.startswith("linux"):
-        print("this check runs on Linux only", file=sys.stderr)
+    if not (sys.platform.startswith("linux") or MACOS):
+        print("this check runs on Linux and macOS only", file=sys.stderr)
         return 2
+    print(f"platform: {platform.system()} {platform.release()}", flush=True)
     setup()
     agent_checks()
     proxy_flow()
