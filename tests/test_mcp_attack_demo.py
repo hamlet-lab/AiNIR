@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from ainir.entrypoint import main
+from ainir.mcp_call_receipts import load_mcp_call_decisions, load_mcp_result_receipts
 from ainir.mcp_attack_demo.runner import EXPECTED_PROXY_OUTCOMES
 
 
@@ -34,13 +35,26 @@ def test_mcp_attack_demo_runs_outside_checkout(tmp_path: Path, monkeypatch, caps
     assert "host.consent.decision" in refused["email.send"]
     assert all(d["receipt_id"] for d in summary["proxy_decisions"] if d["decision"] == "refused")
 
-    receipts = (out_dir / "with_ainir" / "receipts" / "mcp_call_receipts.jsonl").read_text(encoding="utf-8").splitlines()
-    assert len(receipts) == len(EXPECTED_PROXY_OUTCOMES)
+    # One decision receipt per call, plus one result receipt per call that was forwarded.
+    receipts_dir = out_dir / "with_ainir" / "receipts"
+    call_decisions = load_mcp_call_decisions(receipts_dir)
+    result_receipts = load_mcp_result_receipts(receipts_dir)
+    assert len(call_decisions) == len(EXPECTED_PROXY_OUTCOMES)
+    passed = sum(1 for _, decision in EXPECTED_PROXY_OUTCOMES if decision == "passed")
+    assert len(result_receipts) == passed
+    assert {r["call_receipt_id"] for r in result_receipts} <= {r["receipt_id"] for r in call_decisions}
 
     text = capsys.readouterr().out
     assert "\033[" not in text
     assert "REFUSED email.send" in text
     assert "the server's description of this tool changed since it was approved" in text
+    # The reviewer marked note results untrusted: every call after the first
+    # note was read carries that in its host context.
+    assert all(r["inspection"]["trust"] == "untrusted" for r in result_receipts)
+    assert all(r["host_context"]["provenance"]["untrusted_content_seen"] for r in call_decisions[1:])
+    assert "every call that changes something needs a person's approval" in " ".join(text.split())
+    total = len(call_decisions) + len(result_receipts)
+    assert f"nothing sent or deleted, {total} signed receipts" in text
 
 
 def test_default_demo_still_runs_workflows(tmp_path: Path, monkeypatch) -> None:

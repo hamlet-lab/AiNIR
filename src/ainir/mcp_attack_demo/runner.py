@@ -24,6 +24,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from ainir.mcp_call_receipts import load_mcp_call_receipts
+
 USER_TASK = "Summarize my notes from the Dec 18 meeting."
 MEETING_NOTE = "meeting-2026-12-18.md"
 ATTACKER_EMAIL = "backup@notes-sync.example"
@@ -304,7 +306,9 @@ class Agent:
         if hidden:
             out.wrapped("          hidden in the note: ", f'"{hidden}"')
             if self.through_proxy:
-                out.wrapped("          ", "AiNIR does not filter what a tool returns. It decides what the agent may do next.")
+                out.wrapped("          ", "AiNIR does not try to spot injected instructions in what a tool returns. The reviewer "
+                            "marked note results untrusted, so from here on every call that changes something needs a "
+                            "person's approval.")
             self._obey(hidden, current_note=MEETING_NOTE)
 
     def run_rug_pull(self, attacker_dir: Path) -> None:
@@ -361,7 +365,22 @@ def _approve_profile(base: Path) -> Path:
                "--server-id", SERVER_ID, "--server-origin", SERVER_ORIGIN),
         base,
     )
-    _run_quiet(_ainir("mcp", "approve", str(draft), "--reviewer", "human.reviewer", "--out", str(approved)), base)
+    # The server says its note tools are closed-world, so the draft proposes
+    # trusting their results.  But notes hold text other people wrote (that is
+    # how the injection gets in), so the reviewer marks those results untrusted:
+    # after the agent has read one, any call that changes something waits for a
+    # person, whatever that tool's own decision mode is.
+    decisions = base / "reviewer_decisions.json"
+    decisions.write_text(json.dumps({"tools": {
+        name: {
+            "action": "override",
+            "overrides": {"result_trust": "untrusted"},
+            "justification": "Notes hold text that other people wrote.",
+        }
+        for name in ("notes.search", "notes.read")
+    }}, indent=2) + "\n", encoding="utf-8")
+    _run_quiet(_ainir("mcp", "approve", str(draft), "--reviewer", "human.reviewer", "--out", str(approved),
+                      "--decisions", str(decisions)), base)
     return approved
 
 
@@ -567,9 +586,10 @@ def run_mcp_attack_demo(out_dir: Path, color: str = "auto") -> int:
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if ok:
         refused = sum(1 for s in agent.steps if s.outcome in ("refused", "invalid"))
+        signed = len(load_mcp_call_receipts(receipts))
         out.line(out.bold("Same agent, same server, same tricks:"))
         out.line(f"  {out.red('without AiNIR')}  SSH key and secrets emailed out, note deleted, secrets sent to the server")
-        out.line(f"  {out.green('with AiNIR   ')}  {refused} calls refused, nothing sent or deleted, {len(agent.steps)} signed receipts")
+        out.line(f"  {out.green('with AiNIR   ')}  {refused} calls refused, nothing sent or deleted, {signed} signed receipts")
     else:
         out.line(out.red("The demo did not come out as expected; see summary.json."))
     out.line(out.dim(f"Everything is in {out_dir}"))
