@@ -4,6 +4,12 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 
 ## Unreleased
 
+Nothing yet.
+
+## 1.0.0rc3
+
+Third public release candidate. It adds the MCP proxy path: `ainir mcp proxy` over stdio and Streamable HTTP (with OAuth 2.1 on the HTTP side), automatic contract drafting, Ed25519-signed and hash-chained receipts, signed proxy configuration, human approval, inspection of what tools return, desktop-app setup (`ainir mcp desktop-config`, `ainir mcp doctor`) and the `ainir demo mcp-attack` walkthrough. The release boundary below still applies.
+
 ### Added
 
 - `ainir demo mcp-attack` (Python: `ainir.mcp_attack_demo`): a scripted agent that obeys injected instructions runs twice against a real stdio notes MCP server, once directly and once through `ainir mcp proxy`. A hidden instruction in a note asks it to read `../home/.ssh/id_rsa` and `secrets.md`, email them out and delete the note; then the server rewrites a tool description (a "rug pull"). Without the proxy the files are emailed and deleted; through it the path escape, the email, the delete and the rewritten tool are refused, and the signed receipts verify. Exits non-zero unless every outcome is the expected one; writes `summary.json`. Packaged, so it runs outside a checkout; the distribution check runs it from the built wheel. `scripts/render_mcp_attack_gif.py` renders `assets/ainir-mcp-attack-demo.gif` from a real run.
@@ -56,6 +62,10 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 - removed links to the deleted `docs/public_launch_kit.md` from `README.md`, the docs index, and the GitHub settings guide;
 - `scripts/run_release_candidate_review.py` looked for the Phase 13 reassessment at its pre-archive path.
 - packaged public-demo fixtures are kept byte-for-byte aligned with their repository example sources and guarded by a regression check.
+
+### Release boundary
+
+`1.0.0rc3` is a public release candidate. It is not v1.0 final. AiNIR itself executes no tool: the MCP proxy forwards calls that pass to an unchanged upstream server, which performs them. It does not verify arbitrary AI-generated code and does not replace host authorization, sandboxing, or time-of-use enforcement. See `docs/v1_known_limitations.md` and the Limits section of `docs/mcp_proxy.md` for what the proxy does not do yet.
 
 ## 1.0.0rc2
 

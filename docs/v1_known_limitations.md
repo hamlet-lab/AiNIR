@@ -74,11 +74,11 @@ The public `VerifiedIntentPacket` surface does not emit concrete downstream sche
 
 See `docs/verified_intent_packet_scope.md`.
 
-## Bounded MCP preflight, not an MCP runtime
+## Bounded MCP preflight and proxy, not an MCP runtime
 
-P6 validates a reviewed subset of proposed `tools/call` requests for the `2025-11-25` and `2026-07-28` protocol shapes. It does not implement transport, discovery, OAuth, Tasks, elicitation, sampling, multi-round execution, tool result verification, or tool execution. Descriptions and annotations are untrusted. A `passed` result is only a host-handoff eligibility signal under exact bindings, not proof that a server or implementation is benign.
+P6 validates a reviewed subset of proposed `tools/call` requests. `ainir mcp proxy` puts that preflight in front of an unchanged MCP server over stdio or Streamable HTTP and forwards only calls that pass (or that a trusted approver signed off); the upstream server performs the call, and AiNIR itself executes no tool. Its HTTP side accepts OAuth 2.1 JWT access tokens or one bearer token, with TLS off loopback; it does not do token introspection, interactive sign-in to an upstream, MCP Tasks, elicitation or sampling. Results are checked for shape, size and credential patterns, but injected instructions in them are not detected; instead, once a session has read content marked untrusted, every call that changes something needs a person. Claude Desktop, Cursor and VS Code are not run in CI. It is a tool-call gateway: an agent that also has an unrestricted shell can go around it unless the proxy runs as a separate OS user. Descriptions and annotations are untrusted. A `passed` result is only a host-handoff eligibility signal under exact bindings, not proof that a server or implementation is benign.
 
-See `docs/mcp_tool_call_profile.md` and `docs/mcp_host_owned_adapter.md`.
+See `docs/mcp_tool_call_profile.md`, `docs/mcp_host_owned_adapter.md` and `docs/mcp_proxy.md`.
 
 ## No arbitrary-code semantic guarantee
 

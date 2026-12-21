@@ -1,6 +1,6 @@
 # AiNIR
 
-![Status](https://img.shields.io/badge/status-v1.0.0%20RC2-orange)
+![Status](https://img.shields.io/badge/status-v1.0.0%20RC3-orange)
 ![CI](https://github.com/hamlet-lab/ainir/actions/workflows/ci.yml/badge.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 
@@ -37,7 +37,7 @@ One command, no API key, about a second. A scripted agent that obeys any instruc
 - **Without AiNIR:** the key and secrets are emailed out, the note is deleted, and the server receives the secrets.
 - **Through `ainir mcp proxy`:** the read outside the notes folder is refused, the email and the delete wait for a person's approval (none is configured, so they are refused), and the rewritten tool is refused because its description no longer matches the one a reviewer approved. Every decision gets a signed, hash-chained receipt that `ainir mcp receipts verify` checks.
 
-AiNIR does not try to spot injected instructions in what a tool returns, so the injected text still reaches the agent. It checks each result's shape and size, hides text that looks like a credential, and decides which calls the agent may make next. The demo ships in the release after `1.0.0rc2`; until that is on PyPI, install from GitHub with `python -m pip install "git+https://github.com/hamlet-lab/ainir"`. See [`docs/mcp_proxy.md`](docs/mcp_proxy.md).
+AiNIR does not try to spot injected instructions in what a tool returns, so the injected text still reaches the agent. It checks each result's shape and size, hides text that looks like a credential, and decides which calls the agent may make next. The demo ships in `ainir` 1.0.0rc3 and later. See [`docs/mcp_proxy.md`](docs/mcp_proxy.md).
 
 ## See it in 30 seconds
 

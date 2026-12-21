@@ -7,8 +7,8 @@ wheel and `ainir.__version__` must report the same PEP 440 version.
 Current candidate identity:
 
 - Python distribution: `ainir`
-- Python version: `1.0.0rc2`
-- Release tag: `v1.0.0-rc.2`
+- Python version: `1.0.0rc3`
+- Release tag: `v1.0.0-rc.3`
 - Status: release candidate, not v1.0 final and not a production runtime
 
 `package.json` is private metadata used only to pin the TypeScript compiler for

@@ -124,15 +124,35 @@ def _await(session: Session, request_id: int, seen: list[dict[str, Any]] | None 
             return message
 
 
+def _pending_receipt_request_ids(work: Path) -> set[str]:
+    try:
+        receipts = load_mcp_call_receipts(work / "receipts")
+    except (OSError, ValueError):  # log not written yet, or a line still being appended
+        return set()
+    return {
+        str(review.get("request_id"))
+        for review in ((r.get("human_review") or {}) for r in receipts)
+        if review.get("status") == "pending"
+    }
+
+
 def _open_requests(work: Path, count: int = 1) -> list[str]:
+    """Wait until the proxy has opened the requests and recorded each as pending.
+
+    The proxy opens the request file and then takes its first look at the
+    store before it writes the pending receipt.  A decision written between
+    those two steps is legitimately seen at once, with no pending receipt, so
+    tests that decide must wait for the receipt, not only for the file.
+    """
+
     store = ApprovalStore(work / "approvals")
     deadline = time.monotonic() + TIMEOUT
     while time.monotonic() < deadline:
         ids = store.request_ids()
-        if len(ids) >= count:
+        if len(ids) >= count and set(ids) <= _pending_receipt_request_ids(work):
             return ids
         time.sleep(0.05)
-    raise AssertionError("the proxy never opened an approval request")
+    raise AssertionError("the proxy never opened and recorded an approval request")
 
 
 def _decide(work: Path, alice: dict[str, str], request_id: str, decision: str = "approved") -> dict[str, Any]:
