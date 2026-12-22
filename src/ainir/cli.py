@@ -464,8 +464,10 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_transactions_rollback = mcp_transactions_sub.add_parser("rollback", help="restore the files a call changed")
     mcp_transactions_rollback.add_argument("snapshot_id")
     mcp_transactions_rollback.add_argument("--workspace-root", required=True)
-    mcp_desktop_config = mcp_sub.add_parser("desktop-config", help="add the proxy to a desktop MCP app's configuration (Claude Desktop, Cursor, VS Code, Claude Code)")
-    mcp_desktop_config.add_argument("--app", required=True, choices=["claude-desktop", "cursor", "vscode", "claude-code"])
+    from .mcp_desktop import APP_NAMES as DESKTOP_APPS
+
+    mcp_desktop_config = mcp_sub.add_parser("desktop-config", help="add the proxy to an MCP app's configuration (Claude Desktop, Cursor, VS Code, Claude Code, Codex, Windsurf, Gemini CLI)")
+    mcp_desktop_config.add_argument("--app", required=True, choices=DESKTOP_APPS)
     mcp_desktop_config.add_argument("--name", required=True, help="the server's name in the app")
     mcp_desktop_config.add_argument("--config", default=None, help="signed proxy configuration the app should start the proxy with")
     mcp_desktop_config.add_argument("--trust", default=None, help="trust file (default: ~/.ainir/trusted_config_signers.json)")
@@ -474,7 +476,7 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_desktop_config.add_argument("--app-config", default=None, help="the app's configuration file (default: where the app keeps it)")
     mcp_desktop_config.add_argument("--write", action="store_true", help="write the entry into the app's file (other servers are kept; the old file is saved as .bak)")
     mcp_doctor = mcp_sub.add_parser("doctor", help="start a desktop app's server entry exactly as the app would and check it speaks MCP")
-    mcp_doctor.add_argument("--app", required=True, choices=["claude-desktop", "cursor", "vscode", "claude-code"])
+    mcp_doctor.add_argument("--app", required=True, choices=DESKTOP_APPS)
     mcp_doctor.add_argument("--name", required=True, help="the server's name in the app")
     mcp_doctor.add_argument("--app-config", default=None, help="the app's configuration file (default: where the app keeps it)")
     mcp_doctor.add_argument("--call", default=None, metavar="TOOL", help="also make one tools/call (it goes through the proxy's gate like any other)")
@@ -1152,7 +1154,7 @@ def _run_mcp_proxy(args: argparse.Namespace) -> int:
 
 
 def _run_mcp_desktop(args: argparse.Namespace) -> int:
-    from .mcp_desktop import APPS, MCPDesktopError, default_config_path, doctor, server_entry, write_entry
+    from .mcp_desktop import APPS, MCPDesktopError, default_config_path, doctor, render_entry, server_entry, write_entry
 
     try:
         if args.mcp_command == "desktop-config":
@@ -1162,7 +1164,6 @@ def _run_mcp_desktop(args: argparse.Namespace) -> int:
 
                 trust = str(default_trust_file())
             entry = server_entry(args.app, config=args.config, trust=trust, run_as=args.run_as, wrapper=args.wrapper)
-            key = APPS[args.app]["key"]
             if args.write:
                 target = write_entry(args.app, args.name, entry, args.app_config)
                 print(f"wrote {args.name!r} into {target}; restart {APPS[args.app]['label']} and check it with:")
@@ -1170,7 +1171,7 @@ def _run_mcp_desktop(args: argparse.Namespace) -> int:
             else:
                 target = Path(args.app_config) if args.app_config else default_config_path(args.app)
                 print(f"# add this to {target} (or run again with --write):")
-                print(json.dumps({key: {args.name: entry}}, indent=2, ensure_ascii=False))
+                print(render_entry(args.app, args.name, entry), end="")
             return 0
         call = None
         if args.call:

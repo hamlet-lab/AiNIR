@@ -123,8 +123,8 @@ ainir mcp approvals [--approvals-dir <dir>] show <request-id> [--json]
 ainir mcp approvals [--approvals-dir <dir>] approve|deny <request-id> --approver <id> [--key <key.pem>] [--note <text>] [--yes]
 ainir mcp proxy … --listen [HOST:]PORT [--oauth-issuer <url> [--oauth-resource <url>] [--oauth-jwks-uri <url> | --oauth-jwks-file <file>] [--oauth-scope <scope> ...]]
 ainir mcp proxy … --upstream-url <url> [--upstream-oauth-issuer <url> --upstream-oauth-client-id <id> --upstream-oauth-client-secret-file <file> [--upstream-oauth-scope <scope> ...]]
-ainir mcp desktop-config --app claude-desktop|cursor|vscode|claude-code --name <server> (--config <signed config> | --run-as <user> --wrapper <script>) [--app-config <file>] [--write]
-ainir mcp doctor --app claude-desktop|cursor|vscode|claude-code --name <server> [--app-config <file>] [--call <tool> --arguments <json>] [--json]
+ainir mcp desktop-config --app claude-desktop|cursor|vscode|claude-code|codex|windsurf|gemini-cli --name <server> (--config <signed config> | --run-as <user> --wrapper <script>) [--app-config <file>] [--write]
+ainir mcp doctor --app claude-desktop|cursor|vscode|claude-code|codex|windsurf|gemini-cli --name <server> [--app-config <file>] [--call <tool> --arguments <json>] [--json]
 ainir mcp transactions [--transactions-dir <dir>] list [--json]
 ainir mcp transactions [--transactions-dir <dir>] rollback <snapshot-id> --workspace-root <dir>
 ```

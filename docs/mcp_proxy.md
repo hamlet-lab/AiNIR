@@ -60,7 +60,7 @@ The profile comes from your server's own `tools/list` response: save it, run `ai
 
 ### Check it in your desktop app
 
-Most problems with a desktop app are in its server entry: a command the app cannot find (apps do not read your shell's `PATH`), a different Python, or a configuration the proxy refuses. Two commands take that guesswork away:
+Most problems with a desktop or terminal app are in its server entry: a command the app cannot find (apps do not read your shell's `PATH`), a different Python, or a configuration the proxy refuses. Two commands take that guesswork away:
 
 ```bash
 # Add the entry (absolute interpreter path, -I, your signed configuration); other servers are kept, the old file saved as .bak
@@ -69,13 +69,25 @@ ainir mcp desktop-config --app claude-desktop --name notes --config ~/.ainir/not
 ainir mcp doctor --app claude-desktop --name notes --call notes.read --arguments '{"path": "welcome.md"}'
 ```
 
-`--app` is `claude-desktop`, `cursor`, `vscode` or `claude-code`; each keeps its file in its usual place (`--app-config` names another). `doctor` offers `initialize` as an app does (protocol `2025-06-18`), lists the tools, makes the optional call through the proxy's gate, shows what the proxy printed at start (signed configuration, profile, receipts) and names common mistakes in the entry. For the separate-user setup, `desktop-config --run-as ainir-proxy --wrapper /usr/local/bin/ainir-notes-proxy` writes the `sudo` line below.
+`--app` is one of these; each keeps its file in its usual place (`--app-config` names another):
+
+| `--app` | App | File it writes |
+| --- | --- | --- |
+| `claude-desktop` | Claude Desktop | `claude_desktop_config.json` (`mcpServers`) in the app's folder for your OS |
+| `cursor` | Cursor | `~/.cursor/mcp.json` (`mcpServers`) |
+| `vscode` | VS Code | `.vscode/mcp.json` in the current folder (`servers`, `type: stdio`) |
+| `claude-code` | Claude Code | `.mcp.json` in the current folder (`mcpServers`) |
+| `codex` | Codex (CLI, IDE extension and the ChatGPT desktop app share it) | `~/.codex/config.toml`, or `$CODEX_HOME/config.toml` (`[mcp_servers.<name>]`) |
+| `windsurf` | Windsurf | `~/.codeium/windsurf/mcp_config.json` (`mcpServers`) |
+| `gemini-cli` | Gemini CLI | `~/.gemini/settings.json`, the user settings (`mcpServers`) |
+
+Codex keeps its settings in TOML. `desktop-config --write` rewrites only the entry's own tables (`[mcp_servers.<name>]` and its sub-tables) and keeps every other line, comments included; it parses the result back and saves it only if everything else reads exactly as before, and it refuses an entry written as an inline table or dotted keys rather than guess. The Codex entry gets `startup_timeout_sec = 30` (Codex's default is 10 s) and, when the signed configuration holds calls for approval, a `tool_timeout_sec` 15 s longer than that wait, so Codex does not give up on a call while a person is still deciding; `doctor` says so if the entry's timeout is shorter. For Gemini CLI, `doctor` points out `trust: true`, which turns off Gemini's own confirmation for that server. Gemini CLI also accepts a project file (`.gemini/settings.json`) and Codex one for trusted projects (`.codex/config.toml`); pass it with `--app-config`. Reading Codex's file needs Python 3.11 or later (or `tomli`). `doctor` offers `initialize` as an app does (protocol `2025-06-18`), lists the tools, makes the optional call through the proxy's gate, shows what the proxy printed at start (signed configuration, profile, receipts) and names common mistakes in the entry. For the separate-user setup, `desktop-config --run-as ainir-proxy --wrapper /usr/local/bin/ainir-notes-proxy` writes the `sudo` line below.
 
 What is tested where:
 
-- **CI:** the official Python and TypeScript MCP client SDKs drive the proxy against the reference filesystem server and an SDK-built HTTP server, over stdio and Streamable HTTP (`tests/test_mcp_real_clients.py`); `desktop-config` and `doctor` run for all four app formats (`tests/test_mcp_desktop.py`).
+- **CI:** the official Python and TypeScript MCP client SDKs drive the proxy against the reference filesystem server and an SDK-built HTTP server, over stdio and Streamable HTTP (`tests/test_mcp_real_clients.py`); `desktop-config` and `doctor` run for all seven app formats, Codex's TOML included (`tests/test_mcp_desktop.py`).
 - **Checked by hand:** Claude Code (2.1) lists the proxy as connected (`claude mcp list`) when started from a signed configuration through the entry `desktop-config` writes.
-- **Not run:** Claude Desktop, Cursor and VS Code themselves; they need a desktop session. Once `doctor` passes, check the app itself: ask it to list the tools, read a note (`ainir mcp receipts verify` shows one more `passed`), and delete a note (it waits; `ainir mcp approvals list` shows the request). If the app reports at start-up that the server negotiated a protocol version the profile does not cover, draft the profile again or add `--protocol-version` for that revision.
+- **Not run:** Claude Desktop, Cursor, VS Code, Codex, Windsurf and Gemini CLI themselves; they need a desktop session or their own sign-in. The file locations and formats for Codex, Windsurf and Gemini CLI come from each app's documentation (December 2026), and `doctor` offers every app the same protocol revision. Windsurf's documentation now lives with Devin's and also describes a separate Devin file (`~/.config/devin/mcp_config.json`); `windsurf` writes the editor's own `mcp_config.json`. Once `doctor` passes, check the app itself: ask it to list the tools, read a note (`ainir mcp receipts verify` shows one more `passed`), and delete a note (it waits; `ainir mcp approvals list` shows the request). If the app reports at start-up that the server negotiated a protocol version the profile does not cover, draft the profile again or add `--protocol-version` for that revision.
 
 ### Protocol versions
 
@@ -356,6 +368,6 @@ ainir mcp receipts replay ~/.ainir/receipts/example.notes.v1 --profile /tmp/note
 - **Untrusted content is tracked per proxy.** One proxy process (one stdio session, or everything one HTTP proxy serves) shares one state, and it is not cleared before its window ends, short of using a new receipt directory.
 - **Approvals live on one machine.** The approval store is a local directory. Open requests survive a restart: the proxy signs each request with its receipt key and, on start, picks up the ones that are intact, signed by that key, unused and not expired. A damaged or planted request is ignored and never honoured; the same call then opens a new one. A used marker that is damaged still counts as used.
 - **Snapshots are files, not a database transaction.** A rollback restores the files a call named. It cannot undo effects a tool has outside them.
-- **Tested with the official SDK clients, not every app.** CI drives the proxy with the official Python and TypeScript MCP clients, the reference filesystem server and the desktop apps' configuration formats; Claude Code was checked by hand. Claude Desktop, Cursor and VS Code are not run (see "Check it in your desktop app"). Clients that send JSON-RPC batches will see those batches refused.
+- **Tested with the official SDK clients, not every app.** CI drives the proxy with the official Python and TypeScript MCP clients, the reference filesystem server and the desktop apps' configuration formats; Claude Code was checked by hand. Claude Desktop, Cursor, VS Code, Codex, Windsurf and Gemini CLI are not run (see "Check it in your desktop app"). Clients that send JSON-RPC batches will see those batches refused.
 - **Paths are checked as the profile describes them.** With the reference filesystem server, an absolute path inside the workspace and `create_directory` are refused, because the drafted contracts resolve relative paths and snapshot files, not folders. Adjust the profile if you need them.
 - **Not a production runtime.** Receipts keep `production_runtime_ready: false`, like every other AiNIR RC artifact.

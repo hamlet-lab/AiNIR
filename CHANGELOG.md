@@ -4,7 +4,7 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 
 ## Unreleased
 
-Nothing yet.
+- `ainir mcp desktop-config` and `ainir mcp doctor` also take `--app codex` (TOML in `~/.codex/config.toml` or `$CODEX_HOME`; only the entry's own tables are rewritten, the rest is kept line for line and checked by parsing it back), `--app windsurf` (`~/.codeium/windsurf/mcp_config.json`) and `--app gemini-cli` (`~/.gemini/settings.json`). The Codex entry waits longer than the proxy's approval wait; `doctor` names a Codex timeout that is too short and Gemini's `trust: true`.
 
 ## 1.0.0rc3
 
