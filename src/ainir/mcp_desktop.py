@@ -1,8 +1,10 @@
 """Put the proxy into a desktop MCP app's configuration, and check it the way the app will start it.
 
-Desktop apps (Claude Desktop, Cursor, VS Code, Claude Code) start a stdio MCP
-server from a JSON entry: a command, its arguments and maybe environment
-variables.  Most of what goes wrong is in that entry: a command the app cannot
+Desktop and terminal apps (Claude Desktop, Cursor, VS Code, Claude Code,
+Codex, Windsurf, Gemini CLI) start a stdio MCP server from an entry in their
+configuration: a command, its arguments and maybe environment variables.
+Codex keeps it in TOML (``~/.codex/config.toml``, ``[mcp_servers.<name>]``);
+the others in JSON.  Most of what goes wrong is in that entry: a command the app cannot
 find (apps do not read your shell's ``PATH``), a Python that is not the one
 AiNIR is installed in, a configuration file the proxy refuses.
 
@@ -10,7 +12,9 @@ AiNIR is installed in, a configuration file the proxy refuses.
   interpreter path, ``-I`` (so a stray ``PYTHONPATH`` cannot swap modules) and
   the signed configuration; or, for the separate-user setup, the ``sudo``
   line from the docs.
-* :func:`write_entry` adds it to the app's file, keeping every other server.
+* :func:`write_entry` adds it to the app's file, keeping every other server
+  (and, for Codex's TOML, every other line: only the entry's own tables are
+  rewritten, and the result is parsed back and compared before it is saved).
 * :func:`doctor` reads the app's file, starts exactly the command it names
   with the environment it gives, and speaks MCP to it as a client:
   ``initialize`` (with the protocol revision the app would offer),
@@ -26,7 +30,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import math
 import os
+import re
 from pathlib import Path
 import queue
 import shutil
@@ -49,7 +55,23 @@ APPS: dict[str, dict[str, Any]] = {
     "cursor": {"label": "Cursor", "key": "mcpServers", "paths": {"*": "~/.cursor/mcp.json"}},
     "vscode": {"label": "VS Code", "key": "servers", "paths": {"*": ".vscode/mcp.json"}, "extra": {"type": "stdio"}},
     "claude-code": {"label": "Claude Code", "key": "mcpServers", "paths": {"*": ".mcp.json"}},
+    # Codex CLI, its IDE extension and the ChatGPT desktop app share this file
+    # (developers.openai.com/codex/mcp); CODEX_HOME moves it.  Codex gives a
+    # server 10 s to start and a tool 60 s by default.
+    "codex": {
+        "label": "Codex",
+        "key": "mcp_servers",
+        "format": "toml",
+        "paths": {"*": "~/.codex/config.toml"},
+        "home_env": "CODEX_HOME",
+        "extra": {"startup_timeout_sec": 30},
+    },
+    # The Windsurf editor's MCP file (docs.windsurf.com, Cascade MCP).
+    "windsurf": {"label": "Windsurf", "key": "mcpServers", "paths": {"*": "~/.codeium/windsurf/mcp_config.json"}},
+    # Gemini CLI's user settings (google-gemini/gemini-cli docs/tools/mcp-server.md).
+    "gemini-cli": {"label": "Gemini CLI", "key": "mcpServers", "paths": {"*": "~/.gemini/settings.json"}},
 }
+APP_NAMES = list(APPS)
 # What each app offers in initialize today; the proxy must accept it.
 APP_PROTOCOL_VERSION = "2025-06-18"
 TIMEOUT_SECONDS = 30.0
@@ -60,6 +82,9 @@ class MCPDesktopError(ValueError):
 
 
 def default_config_path(app: str) -> Path:
+    home_env = APPS[app].get("home_env")
+    if home_env and os.environ.get(home_env):
+        return Path(os.path.expanduser(os.environ[home_env])) / Path(APPS[app]["paths"]["*"]).name
     spec = APPS[app]["paths"]
     raw = spec.get(sys.platform) or spec.get("linux" if sys.platform.startswith("linux") else sys.platform) or spec.get("*")
     if raw is None:
@@ -94,7 +119,151 @@ def server_entry(
             args += ["--trust", str(Path(trust).absolute())]
         entry = {"command": interpreter, "args": args}
     entry.update(APPS[app].get("extra", {}))
+    if app == "codex" and config is not None:
+        # Codex stops waiting for a tool after tool_timeout_sec (60 s by
+        # default); a call held for a human approval must not be cut off first.
+        wait = _approval_wait(config)
+        if wait is not None and math.ceil(wait) + 15 > 60:
+            entry["tool_timeout_sec"] = int(math.ceil(wait)) + 15
     return entry
+
+
+def _approval_wait(config: str | Path) -> float | None:
+    try:
+        document = json.loads(Path(config).read_text(encoding="utf-8"))
+        return float(document["config"]["approval_wait"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+# --- TOML (Codex) -----------------------------------------------------------
+
+def _toml_loads(text: str) -> dict[str, Any]:
+    try:
+        import tomllib  # Python 3.11+
+    except ModuleNotFoundError:  # pragma: no cover - Python 3.10
+        try:
+            import tomli as tomllib  # type: ignore[no-redef]
+        except ModuleNotFoundError:
+            raise MCPDesktopError("reading Codex's config.toml needs Python 3.11 or later (or `pip install tomli`)") from None
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise MCPDesktopError(f"not valid TOML ({exc})") from exc
+
+
+_BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _toml_key(key: str) -> str:
+    return key if _BARE_KEY.fullmatch(key) else _toml_string(key)
+
+
+def _toml_string(value: str) -> str:
+    out = []
+    for char in value:
+        if char == "\\":
+            out.append("\\\\")
+        elif char == '"':
+            out.append('\\"')
+        elif ord(char) < 0x20 or ord(char) == 0x7F:
+            out.append(f"\\u{ord(char):04X}")
+        else:
+            out.append(char)
+    return '"' + "".join(out) + '"'
+
+
+def _toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float) and math.isfinite(value):
+        return repr(value)
+    if isinstance(value, str):
+        return _toml_string(value)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    raise MCPDesktopError(f"cannot write {value!r} into TOML")
+
+
+def _toml_block(key: str, name: str, entry: Mapping[str, Any]) -> str:
+    header = f"{key}.{_toml_key(name)}"
+    lines = [f"[{header}]"]
+    tables: list[tuple[str, Mapping[str, Any]]] = []
+    for field_name, value in entry.items():
+        if isinstance(value, Mapping):
+            tables.append((field_name, value))
+        else:
+            lines.append(f"{_toml_key(field_name)} = {_toml_value(value)}")
+    for field_name, table in tables:
+        lines.append("")
+        lines.append(f"[{header}.{_toml_key(field_name)}]")
+        lines.extend(f"{_toml_key(str(k))} = {_toml_value(v)}" for k, v in table.items())
+    return "\n".join(lines) + "\n"
+
+
+_HEADER = re.compile(r"^[ \t]*(\[\[?)([^\[\]]*)\]\]?[ \t]*(#.*)?$")
+
+
+def _key_path(raw: str) -> list[str] | None:
+    """``a."b c".d`` -> ``["a", "b c", "d"]``; ``None`` if it is not a plain key path."""
+
+    parts: list[str] = []
+    rest = raw.strip()
+    while True:
+        if rest.startswith('"'):
+            match = re.match(r'"((?:[^"\\]|\\.)*)"', rest)
+            if not match:
+                return None
+            try:
+                parts.append(json.loads(match.group(0)))
+            except json.JSONDecodeError:
+                return None
+        elif rest.startswith("'"):
+            match = re.match(r"'([^']*)'", rest)
+            if not match:
+                return None
+            parts.append(match.group(1))
+        else:
+            match = _BARE_KEY.match(rest)
+            if not match:
+                return None
+            parts.append(match.group(0))
+        rest = rest[match.end():].lstrip()
+        if not rest:
+            return parts
+        if not rest.startswith("."):
+            return None
+        rest = rest[1:].lstrip()
+
+
+def _toml_with_entry(text: str, key: str, name: str, entry: Mapping[str, Any]) -> str:
+    """``text`` with the tables of ``[key.name]`` replaced by ``entry``; every other line is kept."""
+
+    lines = text.splitlines(keepends=True)
+    kept: list[str] = []
+    insert_at: int | None = None
+    dropping = False
+    for line in lines:
+        match = _HEADER.match(line.rstrip("\r\n"))
+        if match:
+            path = _key_path(match.group(2))
+            dropping = path is not None and path[:2] == [key, name]
+            if dropping and insert_at is None:
+                insert_at = len(kept)
+        if not dropping:
+            kept.append(line)
+    block = _toml_block(key, name, entry)
+    if insert_at is None:
+        if kept and not kept[-1].endswith("\n"):
+            kept[-1] += "\n"
+        if kept and kept[-1].strip():
+            kept.append("\n")
+        kept.append(block)
+    else:
+        kept.insert(insert_at, block + "\n")
+    return "".join(kept)
 
 
 def write_entry(app: str, name: str, entry: Mapping[str, Any], path: str | Path | None = None) -> Path:
@@ -102,6 +271,8 @@ def write_entry(app: str, name: str, entry: Mapping[str, Any], path: str | Path 
 
     target = Path(path) if path is not None else default_config_path(app)
     key = APPS[app]["key"]
+    if APPS[app].get("format") == "toml":
+        return _write_toml_entry(target, key, name, entry)
     document: dict[str, Any] = {}
     if target.exists():
         try:
@@ -122,11 +293,53 @@ def write_entry(app: str, name: str, entry: Mapping[str, Any], path: str | Path 
     return target
 
 
+def _write_toml_entry(target: Path, key: str, name: str, entry: Mapping[str, Any]) -> Path:
+    text = ""
+    if target.exists():
+        text = target.read_text(encoding="utf-8")
+    try:
+        before = _toml_loads(text)
+    except MCPDesktopError as exc:
+        raise MCPDesktopError(f"{target} is {exc}; fix it first, nothing was changed") from exc
+    servers = before.get(key, {})
+    if not isinstance(servers, dict):
+        raise MCPDesktopError(f"{target}: {key} is not a table; nothing was changed")
+    updated = _toml_with_entry(text, key, name, entry)
+    expected = json.loads(json.dumps(before))
+    expected.setdefault(key, {})[name] = json.loads(json.dumps(dict(entry)))
+    try:
+        after = _toml_loads(updated)
+    except MCPDesktopError:
+        after = None
+    if after != expected:
+        raise MCPDesktopError(
+            f"{target} defines {key}.{name} in a form this command does not rewrite (inline or dotted keys); "
+            f"remove that entry or edit it by hand. Nothing was changed"
+        )
+    if target.exists():
+        shutil.copy2(target, target.with_name(target.name + ".bak"))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".tmp")
+    temporary.write_text(updated, encoding="utf-8")
+    os.replace(temporary, target)
+    return target
+
+
+def render_entry(app: str, name: str, entry: Mapping[str, Any]) -> str:
+    """The text to paste into the app's file by hand."""
+
+    key = APPS[app]["key"]
+    if APPS[app].get("format") == "toml":
+        return _toml_block(key, name, entry)
+    return json.dumps({key: {name: dict(entry)}}, indent=2, ensure_ascii=False) + "\n"
+
+
 def read_entry(app: str, name: str, path: str | Path | None = None) -> tuple[Path, dict[str, Any]]:
     target = Path(path) if path is not None else default_config_path(app)
     try:
-        document = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        text = target.read_text(encoding="utf-8")
+        document = _toml_loads(text) if APPS[app].get("format") == "toml" else json.loads(text)
+    except (OSError, json.JSONDecodeError, MCPDesktopError) as exc:
         raise MCPDesktopError(f"cannot read {target}: {exc}") from exc
     servers = document.get(APPS[app]["key"]) if isinstance(document, dict) else None
     if not isinstance(servers, dict) or name not in servers:
@@ -194,6 +407,15 @@ def doctor(
         report.findings.append("the interpreter is started without -I; a PYTHONPATH set for the app could replace AiNIR's modules")
     if "--config" not in command and "-u" not in command:
         report.findings.append("the proxy is started without a signed configuration (--config): its settings come from this file, which an agent may be able to edit")
+    if app == "gemini-cli" and entry.get("trust") is True:
+        report.findings.append("trust is true: Gemini CLI will not ask before calling this server's tools (the proxy's own gate still applies)")
+    if app == "codex":
+        timeout = entry.get("tool_timeout_sec", 60)
+        wait = _approval_wait(command[command.index("--config") + 1]) if "--config" in command[:-1] else None
+        if wait is not None and isinstance(timeout, (int, float)) and timeout <= wait:
+            report.findings.append(
+                f"tool_timeout_sec is {timeout:g}s but the proxy holds a call for approval up to {wait:g}s; Codex will give up first"
+            )
     try:
         process = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -279,4 +501,7 @@ def doctor(
     return report
 
 
-__all__ = ["APPS", "DoctorReport", "MCPDesktopError", "default_config_path", "doctor", "read_entry", "server_entry", "write_entry"]
+__all__ = [
+    "APPS", "APP_NAMES", "DoctorReport", "MCPDesktopError", "default_config_path", "doctor", "read_entry",
+    "render_entry", "server_entry", "write_entry",
+]
