@@ -2,12 +2,14 @@
 
 `ainir mcp proxy` puts AiNIR between an MCP client and an MCP server without changing either of them. You change one thing: the command your client uses to start the server.
 
-```mermaid
-flowchart LR
-    C[MCP client<br/>agent / IDE / desktop app] -- stdio or Streamable HTTP --> P[ainir mcp proxy]
-    P -- passed calls only<br/>stdio or Streamable HTTP --> S[Upstream MCP server]
-    P -- every decision --> R[(Signed receipt log)]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/ainir-mcp-proxy-dark.svg">
+    <img src="../assets/ainir-mcp-proxy-light.svg" alt="Three kinds of tool call from an agent meet ainir mcp proxy. Passed: it fits the contract a person approved and goes on to the MCP server. Waits: until a person approves this call. Refused: it never reaches the server. Every decision leaves a signed receipt." width="720">
+  </picture>
+</p>
+
+Each side speaks stdio or Streamable HTTP. A call waits when the proxy runs from a signed configuration that names an approver; without one, a call that needs a person is refused.
 
 Every `tools/call` is assessed with the same preflight as `ainir mcp assess`, under a profile approved with `ainir mcp approve`. A call that passes is forwarded byte-for-byte. A call that does not pass never reaches the server: the client gets an MCP error that says why. A call that needs a person's approval waits until a person you named approves it from a separate command. Each decision, forwarded or refused, gets a signed receipt.
 
