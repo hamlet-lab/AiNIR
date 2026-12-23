@@ -143,8 +143,16 @@ def test_the_home_folder_on_path_stays_hidden(world: GateWorld, monkeypatch) -> 
     for folder in (world.home, world.home.parent, world.home / "bin"):
         folder.mkdir(exist_ok=True)
         monkeypatch.setenv("PATH", os.environ["PATH"] + os.pathsep + str(folder))
-    source = f"import os; print(os.path.exists({str(world.home / '.ssh' / 'id_rsa')!r}))"
-    assert world.run(_hidden(source)).stdout == "False\n"
+    # Reading, not existence: on macOS the box can see that a file is there.
+    source = f"""
+import os
+for action in (lambda: open({str(world.home / '.ssh' / 'id_rsa')!r}).read(), lambda: os.listdir({str(world.home / '.ssh')!r})):
+    try:
+        print(action())
+    except OSError:
+        print("hidden")
+"""
+    assert world.run(_hidden(source)).stdout == "hidden\nhidden\n"
 
 
 def test_a_ticket_runs_once_and_only_its_command(world: GateWorld, monkeypatch) -> None:
