@@ -38,6 +38,7 @@ def run_as(password: str, argv: list[str], log: Path) -> tuple[int, str]:
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
     password = "Aa1!" + secrets.token_urlsafe(16)
     subprocess.run(["net", "user", PERSON, password, "/add", "/y"], check=True, capture_output=True)
     logs = Path(os.environ.get("RUNNER_TEMP") or ROOT)
