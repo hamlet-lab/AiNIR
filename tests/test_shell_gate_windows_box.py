@@ -72,6 +72,7 @@ def t(name, action):
         out[name] = True if value is None else value
     except Exception as exc:
         out[name] = False
+        print(name, repr(exc)[:300], file=sys.stderr)
 """
 
 
@@ -84,6 +85,7 @@ def ask(world: GateWorld, body: str, *arguments: str, network: bool = False) -> 
         world.sign(network_tasks=["python ask.py"])
     done = world.run(command)
     assert done.returncode == 0, done.stdout + done.stderr
+    print(done.stderr)  # why something did not work, if the test fails
     return json.loads(done.stdout.splitlines()[-1])
 
 

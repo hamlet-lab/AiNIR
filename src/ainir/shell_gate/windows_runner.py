@@ -124,6 +124,13 @@ class Api:  # pragma: no cover - Windows only
         return value, size.value
 
 
+def _private(logon: str) -> str:
+    """For what a box keeps in memory.  OW: the account owns every box's
+    processes, and an owner could otherwise give itself any right to them."""
+
+    return f"D:(A;;GA;;;SY)(A;;GA;;;{logon})(A;;RC;;;OW)"
+
+
 def _box_token(api: Api, identities: list[str]) -> tuple[Any, str]:  # pragma: no cover - Windows only
     token = api.own_token(0xF01FF)
     account = api.token_sid(token, 1, 0)
@@ -138,9 +145,7 @@ def _box_token(api: Api, identities: list[str]) -> tuple[Any, str]:  # pragma: n
     check(api.a.CreateRestrictedToken(token, 1, 0, None, 0, None, len(names), limits, c.byref(box)), "CreateRestrictedToken")
     level = SidAndAttributes(api.sid(f"S-1-16-{INTEGRITY_LEVEL}"), 0x20)
     check(api.a.SetTokenInformation(box, 25, c.byref(level), c.sizeof(level)), "lowering the integrity level")
-    # OW: the account owns every box's processes, and an owner could otherwise
-    # give itself any right to them.
-    descriptor, _ = api.descriptor(f"D:(A;;GA;;;SY)(A;;GA;;;{logon})(A;;RC;;;OW)")
+    descriptor, _ = api.descriptor(_private(logon))
     present, defaulted, entries = c.c_int(), c.c_int(), _P()
     check(api.a.GetSecurityDescriptorDacl(descriptor, c.byref(present), c.byref(entries), c.byref(defaulted)), "GetSecurityDescriptorDacl")
     default = _P(entries.value)
@@ -180,10 +185,11 @@ def main(folder: str) -> int:  # pragma: no cover - Windows only
             startup.stdin, startup.stdout, startup.stderr = (api.k.GetStdHandle(number & 0xFFFFFFFF) for number in (-10, -11, -12))
             for item in {startup.stdin, startup.stdout, startup.stderr}:
                 api.k.SetHandleInformation(item, 1, 1)
+            private = SecurityAttributes(c.sizeof(SecurityAttributes), api.descriptor(_private(logon))[0], 0)
             line = c.create_unicode_buffer(subprocess.list2cmdline(spec["argv"]))
             check(
                 api.a.CreateProcessAsUserW(
-                    box, spec["argv"][0], line, None, None, 1, 0x400 | 0x08000000, environment_block(spec["environment"]), spec["cwd"], c.byref(startup), c.byref(started),
+                    box, spec["argv"][0], line, c.byref(private), c.byref(private), 1, 0x400 | 0x08000000, environment_block(spec["environment"]), spec["cwd"], c.byref(startup), c.byref(started),
                 ),
                 "starting the command",
             )

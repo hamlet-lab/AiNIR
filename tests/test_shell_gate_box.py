@@ -52,7 +52,7 @@ def test_ordinary_project_work_runs_in_the_box(world: GateWorld) -> None:
     assert (world.project / "made.txt").read_text(encoding="utf-8") == "made\n"
     assert world.run(f"{PYTHON} -c 'raise SystemExit(7)'").returncode == 7
     done = world.run("for f in *.py; do git add $f; done; git commit -qm more; git log --format=%an -1")
-    assert done.stdout.splitlines()[-1] == "T", done.stderr
+    assert done.stdout.splitlines()[-1:] == ["T"], done.stderr
 
 
 def test_what_the_box_hides(world: GateWorld, monkeypatch) -> None:
