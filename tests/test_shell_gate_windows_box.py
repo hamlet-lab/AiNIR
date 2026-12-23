@@ -184,10 +184,10 @@ def test_no_network_and_no_service_that_lends_one(world: GateWorld) -> None:
 
 def test_a_signed_network_task_has_the_network(world: GateWorld) -> None:
     listener = Listener()
-    seen = ask(world, """
+    seen = ask(world, f"""
         t("loopback", lambda: socket.create_connection(("127.0.0.1", int(sys.argv[1])), 3).close())
-        t("home", lambda: os.listdir(sys.argv[2]))
-    """, str(listener.port), str(world.home).replace("\\", "/"), network=True)
+        t("home", lambda: os.listdir({str(world.home)!r}))
+    """, str(listener.port), network=True)
     listener.socket.close()
     assert seen == {"loopback": True, "home": False}
 

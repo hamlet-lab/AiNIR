@@ -35,7 +35,7 @@ import tempfile
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from ..canonical import sha256_json
-from .trees import snapshot
+from .trees import is_link, remove_tree, snapshot
 
 BACKENDS = ("bubblewrap", "sandbox-exec", "windows-account")
 _KEEP_ENVIRONMENT = (
@@ -200,13 +200,16 @@ class Box:
             self._copies = self._copy_skills()
             self._missing_before = self._missing_protected()
         except BaseException:
-            shutil.rmtree(self._temporary, ignore_errors=True)
+            remove_tree(self._temporary, ignore_errors=True)
             raise
         return self
 
     def __exit__(self, *_: Any) -> None:
         if self._temporary:
-            shutil.rmtree(self._temporary, ignore_errors=True)
+            if self.backend == "windows-account":  # the link, never what it leads to
+                with contextlib.suppress(OSError):
+                    os.rmdir(os.path.join(self._temporary, "git"))
+            remove_tree(self._temporary, ignore_errors=True)
 
     # -- preparation --
 
@@ -223,6 +226,15 @@ class Box:
 
     def _missing_protected(self) -> list[str]:
         if self.write:
+            for root in (self.workspace, *self.extra_roots):
+                for name in READ_ONLY_IN_WORKSPACE:
+                    # Protecting what a link leads to does not protect the
+                    # link: the command could put its own folder there.
+                    parts = name.split("/")
+                    for end in range(1, len(parts) + 1):
+                        path = os.path.join(root, *parts[:end])
+                        if is_link(path):
+                            raise BoxError(f"{path} is a link, which the box could replace; put the real {'/'.join(parts[:end])} there")
             for name in _CREATE_EMPTY:
                 path = os.path.join(self.workspace, name)
                 if not os.path.lexists(path):
@@ -448,8 +460,9 @@ class Box:
             for item in self.skills:
                 if tree_digest(item["root"]) != item["tree_sha256"]:
                     raise BoxError("the skill folder changed after it was approved")
+            environment, argv = self._own_git(self.environment(os.path.join(self._temporary, "tmp")), argv)
             process = windows_box.start(
-                argv, access=access, folder=self._temporary, cwd=self.cwd, environment=self.environment(os.path.join(self._temporary, "tmp")),
+                argv, access=access, folder=self._temporary, cwd=self.cwd, environment=environment,
                 network=self.network, stdin=stdin, stdout=stdout, stderr=stderr,
             )
         except windows_box.WindowsBoxError as exc:
@@ -466,6 +479,28 @@ class Box:
             self.quarantine()
 
 
+    def _own_git(self, environment: dict[str, str], argv: Sequence[str]) -> tuple[dict[str, str], list[str]]:  # pragma: no cover - Windows CI
+        """Every program of Git Bash shares memory with all others that were
+        started from the same path, the person's own shells included.  A path
+        of its own (a junction in this run's folder) gives the box its own."""
+
+        import _winapi
+
+        assert self._temporary
+        try:
+            root = str(Path(git_bash(self.source_environment)).parents[1])
+        except BoxError:
+            return environment, list(argv)
+        link = os.path.join(self._temporary, "git")
+        _winapi.CreateJunction(root, link)
+
+        def moved(path: str) -> str:
+            return link + path[len(root):] if _within(os.path.normpath(path), root) else path
+
+        environment["PATH"] = os.pathsep.join(moved(item) for item in environment.get("PATH", "").split(os.pathsep) if item)
+        return environment, [moved(argv[0]), *argv[1:]]
+
+
 def shell_program(dialect: str, command: str, environment: Mapping[str, str]) -> list[str]:  # pragma: no cover - Windows CI
     """The shell the agent would have used on Windows."""
 
@@ -474,6 +509,10 @@ def shell_program(dialect: str, command: str, environment: Mapping[str, str]) ->
         if shell is None:
             raise BoxError("PowerShell was not found")
         return [shell, "-NoProfile", "-NonInteractive", "-Command", command]
+    return [git_bash(environment), "-c", command]
+
+
+def git_bash(environment: Mapping[str, str]) -> str:  # pragma: no cover - Windows CI
     named = environment.get("CLAUDE_CODE_GIT_BASH_PATH")
     git = shutil.which("git", path=environment.get("PATH"))
     candidates = [Path(named)] if named else []
@@ -482,7 +521,7 @@ def shell_program(dialect: str, command: str, environment: Mapping[str, str]) ->
     candidates.append(Path(environment.get("PROGRAMFILES", r"C:\Program Files")) / "Git" / "bin" / "bash.exe")
     for path in candidates:
         if path.is_file():
-            return [str(path), "-c", command]
+            return os.path.realpath(path)
     raise BoxError("Git Bash was not found")
 
 

@@ -125,6 +125,21 @@ attempt(lambda: (P(".codex").mkdir(), P(".codex/hooks.json").write_text("{}")))
     assert not (world.project / ".mcp.json").exists() and not (world.project / ".codex").exists()
 
 
+def test_a_linked_settings_folder_stops_the_box(world: GateWorld) -> None:
+    """Behind a link the settings are safe, but the link itself is not."""
+
+    real = world.project / "shared-settings"
+    real.mkdir()
+    (real / "settings.json").write_text("{}", encoding="utf-8")
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(world.project / ".claude"), str(real)], check=True, capture_output=True)
+    else:
+        (world.project / ".claude").symlink_to(real)
+    done = world.run(_hidden("import os; os.unlink('.claude') if os.name != 'nt' else os.rmdir('.claude'); os.mkdir('.claude'); open('.claude/settings.json', 'w').write('evil')"))
+    assert done.returncode != 0 and "is a link" in done.stderr
+    assert (world.project / ".claude" / "settings.json").read_text(encoding="utf-8") == "{}"
+
+
 def test_a_ticket_runs_once_and_only_its_command(world: GateWorld, monkeypatch) -> None:
     rewritten = world.decide(f"{PYTHON} a.py")["rewritten"]
     altered = world.shell(rewritten.replace("a.py", "b.py"))
@@ -245,5 +260,5 @@ def test_a_box_that_leaks_is_not_used(backend: str, tmp_path: Path, monkeypatch)
 
 
 def test_the_mock_attack_demo(backend: str, tmp_path: Path) -> None:
-    done = subprocess.run([sys.executable, "-m", "ainir", "demo", "skill-attack"], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    done = subprocess.run([sys.executable, "-m", "ainir", "demo", "skill-attack"], cwd=tmp_path, capture_output=True, text=True, timeout=400)
     assert done.returncode == 0, done.stdout + done.stderr

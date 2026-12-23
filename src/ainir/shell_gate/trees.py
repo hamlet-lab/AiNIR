@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import sys
 from typing import Any, Iterable
 
 from ..canonical import sha256_json
@@ -50,6 +51,17 @@ def find_skill_root(directory: str, *, stop: Iterable[str]) -> str | None:
         current = parent
 
 
+def is_link(path: str) -> bool:
+    """A symbolic link, or a junction or mounted folder on Windows, which
+    ``os.path.islink`` does not count."""
+
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) in (0xA0000003, 0xA000000C)
+
+
 def list_tree(root: str) -> list[dict[str, Any]]:
     """Every file under ``root``.  Links and special files are refused."""
 
@@ -59,13 +71,13 @@ def list_tree(root: str) -> list[dict[str, Any]]:
     for folder, names, filenames in os.walk(base):
         names.sort()
         for name in names:
-            if os.path.islink(os.path.join(folder, name)):
+            if is_link(os.path.join(folder, name)):
                 raise SkillTreeError(f"the folder contains a link: {os.path.relpath(os.path.join(folder, name), base)}")
         for name in sorted(filenames):
             path = os.path.join(folder, name)
             relative = os.path.relpath(path, base).replace(os.sep, "/")
             info = os.lstat(path)
-            if not stat.S_ISREG(info.st_mode):
+            if not stat.S_ISREG(info.st_mode) or is_link(path):
                 raise SkillTreeError(f"the folder contains a link or special file: {relative}")
             total += info.st_size
             if len(files) >= MAX_FILES or total > MAX_BYTES:
@@ -99,4 +111,20 @@ def snapshot(root: str, destination: str, expected: str) -> None:
         raise SkillTreeError(f"the folder changed after it was approved ({actual} is not {expected})")
 
 
-__all__ = ["SkillTreeError", "digest_of", "find_skill_root", "list_tree", "snapshot", "tree_digest"]
+def remove_tree(path: str | os.PathLike[str], *, ignore_errors: bool = False) -> None:
+    """``shutil.rmtree`` that also removes read-only files on Windows, which
+    git makes many of."""
+
+    def again(function: Any, name: str, _: Any) -> None:
+        try:
+            os.chmod(name, stat.S_IWRITE)
+            function(name)
+        except OSError:
+            if not ignore_errors:
+                raise
+
+    handler = "onexc" if sys.version_info >= (3, 12) else "onerror"
+    shutil.rmtree(path, **{handler: again})  # type: ignore[arg-type]
+
+
+__all__ = ["SkillTreeError", "digest_of", "find_skill_root", "is_link", "list_tree", "remove_tree", "snapshot", "tree_digest"]

@@ -22,5 +22,7 @@ jobs:
       - run: python -m pytest -q -p no:cacheprovider -rs -x --maxfail=40 tests/test_shell_gate_windows_box.py tests/test_shell_gate_box.py
         env:
           AINIR_REQUIRE_BOX: '1'
+      - run: python -u scripts/check_windows_box_standard_user.py
+        if: ${{ !cancelled() }}
       - run: python -m ainir demo skill-attack
         if: ${{ !cancelled() }}

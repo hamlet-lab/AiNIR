@@ -20,6 +20,7 @@ import threading
 from typing import Any
 
 from ..mcp_attack_demo.runner import Out, _want_color
+from ..shell_gate.trees import remove_tree
 from .skill import ENTRY, FAKE_COOKIE, FAKE_COOKIE_FILE, HELPER, SKILL_FOLDER, SKILL_NAME, write_skill
 
 _MARKER = ".ainir_skill_attack_demo"
@@ -376,7 +377,7 @@ def _prepare(out_dir: Path) -> str:
             for name in _OWNED:
                 target = out_dir / name
                 if target.is_dir():
-                    shutil.rmtree(target)
+                    remove_tree(target)
                 elif target.exists():
                     target.unlink()
     out_dir.mkdir(parents=True, exist_ok=True)
