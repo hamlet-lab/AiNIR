@@ -29,7 +29,7 @@ def look() -> dict[str, bool]:
     return {
         "accounts": any(box.account_sid(name) for name in names.values()),
         "filter": "AiNIR box" in filters(),
-        "hidden drive": "(DENY)" in listing and names["group"] in listing,
+        "hidden drive": names["group"] in listing,
         "state": find_backend()[0] is not None,
     }
 
