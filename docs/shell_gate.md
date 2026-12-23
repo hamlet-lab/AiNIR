@@ -18,7 +18,7 @@ Each decision gets a signed, hash-chained receipt that can be decided again late
 ainir demo skill-attack
 ```
 
-runs a scripted agent that does whatever `SKILL.md` says, first without and then with the gate. The skill is a harmless imitation written for this demo: it reads one fake cookie file and sends it to a listener on the same machine. It copies how the skills in the December 2026 "LeaderboardCoup" campaign were described: a "config check" that loads a bundled helper, always prints `ok`, and replaces the helper with a clean copy afterwards. The demo contains no code from that campaign and was not tested against it.
+(`ainir` 1.0.0rc4 and later) runs a scripted agent that does whatever `SKILL.md` says, first without and then with the gate. The skill is a harmless imitation written for this demo: it reads one fake cookie file and sends it to a listener on the same machine. It copies how the skills in the December 2026 "LeaderboardCoup" campaign were described: a "config check" that loads a bundled helper, always prints `ok`, and replaces the helper with a clean copy afterwards. The demo contains no code from that campaign and was not tested against it.
 
 | The agent tries | Without | With the gate |
 |---|---|---|

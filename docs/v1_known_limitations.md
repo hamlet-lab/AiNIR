@@ -90,4 +90,4 @@ P7 accepts a completed, host-observed Responses function-call item and exact rev
 
 ## The shell gate sees what the agent's hook shows it
 
-`ainir shell` judges commands a supported coding agent passes to its hook. It has no box on Windows, was tried with Claude Code but not with a real Codex, and does not cover the agent's other tools. Unproven code in the box can still read and change the workspace. See "What it cannot stop" in `docs/shell_gate.md`.
+`ainir shell` judges commands a supported coding agent passes to its hook. It has no box on native Windows yet, so scripts and test runs are refused there; under WSL2, as on Linux and macOS, they run in one. It was tried with Claude Code but not with a real Codex, and does not cover the agent's other tools. Unproven code in the box can still read and change the workspace. See "What it cannot stop" in `docs/shell_gate.md`.

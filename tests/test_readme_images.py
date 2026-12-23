@@ -43,3 +43,17 @@ def test_every_image_exists_in_both_themes_with_alt_text(page: str) -> None:
         assert alt.strip(), source
         dark = source.replace("-light.", "-dark.")
         assert f'srcset="{dark}"' in text and (path.parent / dark).is_file(), dark
+
+
+def test_the_pypi_page_has_no_relative_links() -> None:
+    setup = runpy.run_path(str(ROOT / "setup.py"))
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    page = setup["pypi_description"](readme)
+    targets = re.findall(r'(?:src|srcset)="([^"]+)"|\]\(([^)]+)\)', page)
+    assert targets
+    for image, link in targets:
+        assert (image or link).startswith(("https://", "#")), image or link
+        for base in (setup["IMAGES"], setup["PAGES"]):
+            if (image or link).startswith(base):
+                assert (ROOT / (image or link)[len(base):].partition("#")[0]).exists(), image or link
+    assert re.findall(r"^```.*?^```", page, re.M | re.S) == re.findall(r"^```.*?^```", readme, re.M | re.S)
