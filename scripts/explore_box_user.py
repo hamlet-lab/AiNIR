@@ -399,7 +399,9 @@ print(json.dumps(out))''')
         "own desktop": (small, 7936, 0, others),
     }
     container, _ = ac.profile("ainir.explore.net")
-    ac.set_access(sys.base_prefix, container, allow=ac.READ)
+    twin = str(home / "aibox python twin")
+    shutil.copytree(sys.base_prefix, twin, ignore=shutil.ignore_patterns("test", "site-packages", "Doc"), dirs_exist_ok=True)
+    ac.set_access(twin, container, allow=ac.READ)
 
     def neighbours():
         """Others on this computer must stay online."""
@@ -410,7 +412,7 @@ print(json.dumps(out))''')
         except OSError as exc:
             done.append(f"HOST {exc}")
         with tempfile.TemporaryFile() as out, open(os.devnull, "rb") as nul:
-            process = ac.start([PYTHON, "-c", "import socket; socket.create_connection(('1.1.1.1', 443), 5); print('CONTAINER ONLINE')"], sid=container, cwd=sys.base_prefix, environment={**env, "TEMP": sys.base_prefix}, capabilities=[ac.INTERNET_CLIENT], stdin=nul.fileno(), stdout=out.fileno(), stderr=out.fileno())
+            process = ac.start([os.path.join(twin, "python.exe"), "-c", "import socket; socket.create_connection(('1.1.1.1', 443), 5); print('CONTAINER ONLINE')"], sid=container, cwd=twin, environment=env, capabilities=[ac.INTERNET_CLIENT], stdin=nul.fileno(), stdout=out.fileno(), stderr=out.fileno())
             process.wait(20)
             process.close()
             out.seek(0)
@@ -467,9 +469,6 @@ print(json.dumps(out))''')
         run("dns", PYTHON, "-c", "import socket; print('NAME LEAK', socket.gethostbyname('example.org'))")
         if title.startswith("names"):
             continue
-        if title == "all but the box":
-            for name in ("python311.dll", "python.exe", "Lib\\os.py"):
-                print(subprocess.run(["icacls", os.path.join(sys.base_prefix, name)], capture_output=True, text=True).stdout)
         run("payload", PYTHON, "payload.py", str(home), str(ws), str(port), str(os.getpid()), timeout=40)
         connect = "import socket; s=socket.create_connection((__import__('sys').argv[1], int(__import__('sys').argv[2])), 4); print('CONNECTED')"
         for label, sids in (("all but user", [x for x in restrict if x != account]), ("everyone", [everyone, users])):
