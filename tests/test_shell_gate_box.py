@@ -141,6 +141,14 @@ def test_a_linked_settings_folder_stops_the_box(world: GateWorld) -> None:
     assert (world.project / ".claude" / "settings.json").read_text(encoding="utf-8") == "{}"
 
 
+def test_the_home_folder_on_path_stays_hidden(world: GateWorld, monkeypatch) -> None:
+    for folder in (world.home, world.home.parent, world.home / "bin"):
+        folder.mkdir(exist_ok=True)
+        monkeypatch.setenv("PATH", os.environ["PATH"] + os.pathsep + str(folder))
+    done = world.run(_hidden(f"open({str(world.home / '.ssh' / 'id_rsa')!r})"))
+    assert done.returncode == 1 and "Error" in done.stderr
+
+
 def test_a_ticket_runs_once_and_only_its_command(world: GateWorld, monkeypatch) -> None:
     rewritten = world.decide(f"{PYTHON} a.py")["rewritten"]
     altered = world.shell(rewritten.replace("a.py", "b.py"))
