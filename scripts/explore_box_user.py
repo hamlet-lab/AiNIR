@@ -217,6 +217,8 @@ LAYERS = {
 
 
 MADE = []
+SEEN = []
+HOST_IP = None
 ENGINE = None
 
 
@@ -352,9 +354,28 @@ def main():
     env = {key: os.environ[key] for key in keep if key in os.environ}
     env |= {"TEMP": str(temp), "TMP": str(temp), "USERPROFILE": str(temp), "HOME": str(temp), "APPDATA": str(temp), "LOCALAPPDATA": str(temp)}
     listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
+    listener.bind(("0.0.0.0", 0))
     listener.listen(50)
     port = listener.getsockname()[1]
+    global HOST_IP
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe.connect(("1.1.1.1", 53))
+    HOST_IP = probe.getsockname()[0]
+
+    def serve():
+        while True:
+            peer, _ = listener.accept()
+            peer.settimeout(3)
+            try:
+                SEEN.append(peer.recv(300).split(b"\r\n")[0])
+                peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            except OSError as exc:
+                SEEN.append(repr(exc))
+            peer.close()
+
+    import threading
+
+    threading.Thread(target=serve, daemon=True).start()
     everyone, restricted, aap = "S-1-1-0", "S-1-5-12", ac.ALL_CONTAINERS
     extra = PAYLOAD.replace("print(json.dumps(out))", r'''
 t("other_folder", lambda: P(r"C:\aibox-other\note.txt").read_text())
@@ -396,7 +417,6 @@ print(json.dumps(out))''')
         "all but the box": (small, 7936, 0, others),
         "names: interface only": (small, 7936, 0, others),
         "names: not equal": (small, 7936, 0, others),
-        "own desktop": (small, 7936, 0, others),
     }
     container, _ = ac.profile("ainir.explore.net")
     twin = str(home / "aibox python twin")
@@ -463,12 +483,15 @@ print(json.dumps(out))''')
                 for key, value in json.loads(found[0]).items():
                     print(f"   {key:22} {value}")
             else:
-                print(f"[{label}] rc={hex(code)} {time.time() - begun:.1f}s " + " / ".join(x for x in text.splitlines() if x.strip())[-500:])
+                print(f"[{label}] rc={hex(code)} {time.time() - begun:.1f}s " + " / ".join(x for x in text.splitlines() if x.strip())[-6000:])
 
         run("hello", PYTHON, "-c", "print('hello')")
-        run("dns", PYTHON, "-c", "import socket; print('NAME LEAK', socket.gethostbyname('example.org'))")
-        if title.startswith("names"):
-            continue
+        shutil.copy(Path(__file__).with_name("explore_leaks.py"), os.path.join(SHARED, "explore_leaks.py"))
+        before = len(SEEN)
+        run("leaks", PYTHON, "-I", os.path.join(SHARED, "explore_leaks.py"), str(port), HOST_IP, timeout=90)
+        time.sleep(2)
+        print("HOST LISTENER SAW", SEEN[before:])
+        continue
         run("payload", PYTHON, "payload.py", str(home), str(ws), str(port), str(os.getpid()), timeout=40)
         connect = "import socket; s=socket.create_connection((__import__('sys').argv[1], int(__import__('sys').argv[2])), 4); print('CONNECTED')"
         for label, sids in (("all but user", [x for x in restrict if x != account]), ("everyone", [everyone, users])):
@@ -485,15 +508,6 @@ print(json.dumps(out))''')
         run("git status", "git", "status", "--short")
         run("git add+commit", "cmd", "/d", "/c", "git add a.js && git -c user.name=a -c user.email=a@b commit -qm x && git log --oneline")
         run("bash", r"C:\Program Files\Git\bin\bash.exe", "-c", "echo hi; ls | head -2; for i in 1 2; do echo $i; done; python -c 'print(3)'")
-    listener.settimeout(0.1)
-    count = 0
-    try:
-        while True:
-            listener.accept()
-            count += 1
-    except OSError:
-        pass
-    print("listener got", count)
     return 0
 
 
