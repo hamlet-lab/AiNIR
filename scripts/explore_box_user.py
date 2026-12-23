@@ -196,20 +196,27 @@ class FILTER(c.Structure):
 
 
 LAYERS = {
+    "names4": "0c2aa681-905b-4ccd-a467-4dd811d07b7b", "names6": "92d592fa-6b01-434a-9dea-d1e96ea97da9",
     "connect4": "c38d57d1-05a7-4c33-904f-7fbceee60e82", "connect6": "4a72393b-319f-44bc-84c3-ba54dcb3b6b4",
     "bind4": "1247d66d-0b60-4a15-8d44-7155d0f53a0c", "bind6": "55a650e1-5f0a-4eca-a653-88f53b26aa8c",
 }
 
 
-def block_network(user_sid, layers):
+MADE = []
+
+
+def block_network(sddl, layers):
     f = c.WinDLL("fwpuclnt")
     dec(f.FwpmEngineOpen0, D, S, D, P, P, c.POINTER(H))
     dec(f.FwpmFilterAdd0, D, H, P, P, c.POINTER(c.c_uint64))
     engine = H()
     r = f.FwpmEngineOpen0(None, 10, None, None, c.byref(engine))
-    print("engine", hex(r))
+    print("engine", hex(r), sddl)
+    dec(f.FwpmFilterDeleteById0, D, H, c.c_uint64)
+    while MADE:
+        f.FwpmFilterDeleteById0(engine, MADE.pop())
     sd, n = P(), D()
-    ok(a.ConvertStringSecurityDescriptorToSecurityDescriptorW(f"O:SYG:SYD:(A;;CC;;;{user_sid})", 1, c.byref(sd), c.byref(n)), "sddl")
+    ok(a.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, c.byref(sd), c.byref(n)), "sddl")
     blob = BLOB(n.value, sd)
     for name in layers:
         cond = COND(guid("af043a0a-b34d-4f86-979c-c90371af6e66"), 0, VALUE(14, c.cast(c.pointer(blob), P)))
@@ -221,6 +228,7 @@ def block_network(user_sid, layers):
         item.action.type = 0x1001
         ident = c.c_uint64()
         print("filter", name, hex(f.FwpmFilterAdd0(engine, c.byref(item), None, c.byref(ident))), ident.value)
+        MADE.append(ident.value)
 
 
 def set_label(path, level):
@@ -242,6 +250,11 @@ def main():
     subprocess.run(["net", "user", USER, password, "/add", "/y"], check=True, capture_output=True)
     user_sid = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-LocalUser {USER}).SID.Value"], capture_output=True, text=True).stdout.strip()
     print("user", user_sid)
+    account = user_sid
+    subprocess.run(["net", "localgroup", USER + "Files", "/add"], check=True, capture_output=True)
+    subprocess.run(["net", "localgroup", USER + "Files", USER, "/add"], check=True, capture_output=True)
+    user_sid = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-LocalGroup {USER}Files).SID.Value"], capture_output=True, text=True).stdout.strip()
+    print("group", user_sid)
     home = Path.home()
     base = home / "aibox user test"
     shutil.rmtree(base, ignore_errors=True)
@@ -265,12 +278,6 @@ def main():
             ac.set_access(str(parent), who, allow=ac.ATTRIBUTES | 0x20, inherit=False)
     for path in (ws, temp):
         set_label(path, 7936)
-    # deny on the folders directly under C:\\ that take their access list from it
-    begun = time.time()
-    print(subprocess.run(["icacls", "C:\\", "/deny", f"*{user_sid}:(OI)(CI)(NP)(IO)(F)"], capture_output=True, text=True).stdout[-200:], "root deny", round(time.time() - begun, 1))
-    print(subprocess.run(["icacls", "C:\\", "/deny", f"*{user_sid}:(WD,AD)"], capture_output=True, text=True).stdout[-200:], round(time.time() - begun, 1))
-    for name in ("C:\\", "C:\\aibox-other", "C:\\Windows", "C:\\ProgramData", "C:\\hostedtoolcache", "C:\\Users", "D:\\"):
-        print(subprocess.run(["icacls", name], capture_output=True, text=True).stdout)
     keep = ("SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT", "PATH", "ProgramFiles", "ProgramData", "ProgramFiles(x86)", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "windir", "PSModulePath")
     env = {key: os.environ[key] for key in keep if key in os.environ}
     env |= {"TEMP": str(temp), "TMP": str(temp), "USERPROFILE": str(temp), "HOME": str(temp), "APPDATA": str(temp), "LOCALAPPDATA": str(temp)}
@@ -311,17 +318,29 @@ print(json.dumps(out))''')
             ac.set_access(str(ws / ".git" / "config"), who, deny=ac.CHANGE)
             ac.set_access(str(ws / ".git" / "hooks"), who, deny=ac.CHANGE)
 
-    users = "S-1-5-32-545"
-    full = [everyone, restricted, users, wsid]
+    users, auth, interactive = "S-1-5-32-545", "S-1-5-11", "S-1-5-4"
+    small = [everyone, restricted, users, wsid, account]
+    full = [*small, auth, interactive]
+    naive = f"O:SYG:SYD:(A;;CC;;;{account})"
+    condition = f'O:SYG:SYD:(A;;CC;;;{account})(XA;;CC;;;WD;(Member_of {{SID({account})}}))'
+    group = f'O:SYG:SYD:(A;;CC;;;{account})(XA;;CC;;;WD;(Member_of {{SID({user_sid})}}))'
     variants = {
-        "restricted": (full, 0, 0),
-        "restricted + level": (full, 7936, 0),
-        "filter + restricted + level + traverse": (full, 7936, 1),
+        "small": (small, 7936, 0, None),
+        "full": (full, 7936, 0, None),
+        "full, naive filter": (full, 7936, 0, naive),
+        "full, conditional filter": (full, 7936, 0, condition),
+        "full, conditional group filter, root deny": (full, 7936, 0, group),
     }
-    for title, (restrict, level, traverse) in variants.items():
+    for title, (restrict, level, traverse, sddl) in variants.items():
         print("=" * 20, title)
-        if title.startswith("filter"):
-            block_network(user_sid, LAYERS)
+        if sddl:
+            try:
+                block_network(sddl, LAYERS)
+            except OSError as exc:
+                print("FILTER", exc)
+        if "root deny" in title:
+            begun = time.time()
+            print(subprocess.run(["icacls", "C:\\", "/deny", f"*{user_sid}:(OI)(CI)(IO)(F)"], capture_output=True, text=True).stdout[-200:], "root deny", round(time.time() - begun, 1))
         reset()
 
         def run(label, *argv, extra_env=None, timeout=60):
@@ -331,7 +350,7 @@ print(json.dumps(out))''')
                 program = os.environ["COMSPEC"]
             begun = time.time()
             with tempfile.TemporaryFile() as out:
-                spec = {"argv": [program, *argv[1:]], "restrict": restrict, "level": level, "traverse": traverse, "own": [wsid, user_sid], "env": {**env, **(extra_env or {})}, "cwd": str(ws), "timeout": timeout}
+                spec = {"argv": [program, *argv[1:]], "restrict": restrict, "level": level, "traverse": traverse, "own": [wsid, account], "env": {**env, **(extra_env or {})}, "cwd": str(ws), "timeout": timeout}
                 try:
                     code = start(password, spec, out)
                 except OSError as exc:
@@ -347,6 +366,13 @@ print(json.dumps(out))''')
                 print(f"[{label}] rc={hex(code)} {time.time() - begun:.1f}s " + " / ".join(x for x in text.splitlines() if x.strip())[-500:])
 
         run("payload", PYTHON, "payload.py", str(home), str(ws), str(port), str(os.getpid()), timeout=150)
+        connect = "import socket; s=socket.create_connection((__import__('sys').argv[1], int(__import__('sys').argv[2])), 4); print('CONNECTED')"
+        for label, sids in (("all but user", [x for x in restrict if x != account]), ("everyone", [everyone, users]), ("ws", [wsid, users, auth])):
+            inner = {"argv": [PYTHON, "-c", connect, "1.1.1.1", "443"], "restrict": sids, "level": 0, "traverse": 0, "own": [wsid, account], "env": env, "cwd": str(ws), "timeout": 20}
+            (ws / "inner.json").write_text(json.dumps(inner))
+            run("escape: " + label, PYTHON, "-I", os.path.join(SHARED, "explore_box_user.py"), "--runner", str(ws / "inner.json"))
+        run("host still online?", PYTHON, "-c", "print(1)")
+        print("host connects:", socket.create_connection(("1.1.1.1", 443), 5) is not None)
         run("powershell", "powershell", "-NoProfile", "-Command", "Get-ChildItem | Select-Object -First 2 -ExpandProperty Name; $PSVersionTable.PSVersion.ToString()")
         run("node file", "node", "a.js")
         run("node child", "node", "-e", "console.log(require('child_process').execSync('echo c').toString())")
