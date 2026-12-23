@@ -1,6 +1,6 @@
 # AiNIR
 
-![Status](https://img.shields.io/badge/status-v1.0.0%20RC4-orange)
+![Status](https://img.shields.io/badge/status-v1.0.0%20RC5-orange)
 ![CI](https://github.com/hamlet-lab/ainir/actions/workflows/ci.yml/badge.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 

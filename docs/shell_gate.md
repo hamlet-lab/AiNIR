@@ -90,7 +90,7 @@ An administrator can put the hook in Claude Code's managed settings, where a pro
 
 Before the gate relies on a box it starts one and tries to read a file in your home folder, change the agent's settings, reach a local port and read a secret from the environment. If any of that works, there is no box as far as the gate is concerned. On Ubuntu 23.10 and later, AppArmor may keep bubblewrap from starting; `doctor` shows the error. An AppArmor profile for `bwrap` fixes it.
 
-In the box, `.claude`, `.codex`, `.cursor`, `.agents`, `.mcp.json`, `.vscode`, `.idea`, git's configuration and hooks, and any workspace file your agent's settings start are read-only. If one of them is a link, the box does not start and says so, because a link can be replaced. If a command creates one of them where none was, it is moved to a quarantine folder when the command ends. While a box that can write is running, commands that would otherwise pass go into a box as well, so that a background process cannot swap a file between the check and the use.
+In the box, `.claude`, `.codex`, `.cursor`, `.agents`, `.mcp.json`, `.vscode`, `.idea`, git's configuration and hooks, and any workspace file your agent's settings start are read-only. If one of them is a symbolic link, or a junction on Windows, the box does not start, because a command could replace the link itself: put a real folder there. If a command creates one of them where none was, it is moved to a quarantine folder when the command ends. While a box that can write is running, commands that would otherwise pass go into a box as well, so that a background process cannot swap a file between the check and the use.
 
 ### On Windows
 

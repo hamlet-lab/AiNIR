@@ -1,5 +1,5 @@
 """Single source of truth for the public Python release identity."""
 
-__version__ = "1.0.0rc4"
-__release_tag__ = "v1.0.0-rc.4"
-__release_name__ = "AiNIR v1.0.0 RC4"
+__version__ = "1.0.0rc5"
+__release_tag__ = "v1.0.0-rc.5"
+__release_name__ = "AiNIR v1.0.0 RC5"

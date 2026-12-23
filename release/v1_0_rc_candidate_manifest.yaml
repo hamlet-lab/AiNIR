@@ -1,10 +1,10 @@
-release_candidate: AiNIR v1.0.0 RC4
-status: rc_candidate_4
+release_candidate: AiNIR v1.0.0 RC5
+status: rc_candidate_5
 python_distribution_name: ainir
-python_distribution_version: 1.0.0rc4
-release_tag: v1.0.0-rc.4
+python_distribution_version: 1.0.0rc5
+release_tag: v1.0.0-rc.5
 npm_metadata_role: private_typescript_compile_fixture
-previous_public_candidate: AiNIR v1.0.0 RC3
+previous_public_candidate: AiNIR v1.0.0 RC4
 not_v1_final: true
 production_runtime_ready: false
 human_external_review: pending

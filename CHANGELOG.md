@@ -8,11 +8,20 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 
 - A box for native Windows (Python: `ainir.shell_gate.windows_box`). `ainir shell box-setup` makes it once, with an administrator: a local account of its own, a filter in Windows' firewall engine that names it, and entries that hide your drives from it. Scripts and tests the gate cannot prove then run there instead of being refused, PowerShell commands included. Name lookups still work in it, unlike on Linux and macOS. `ainir shell box-setup --remove` undoes it. Receipts may name the box `windows-account`, and PowerShell requests on Windows carry `powershell_box`.
 - Shell gate on Windows: a skill named the way Git Bash does (`/c/work/...`) is recognized as that skill.
+- The box also refuses a junction at a protected settings path on Windows, or inside a skill folder, as it does a symbolic link.
+
+## 1.0.0rc5
+
+Fifth public release candidate. It fixes a hole in the shell gate's box for workspaces where `.claude` or another protected settings path is a symbolic link. **If you use `ainir shell` from 1.0.0rc4, upgrade.** Workspaces without symbolic links at those paths were not affected.
 
 ### Fixed
 
-- Shell gate: if `.claude` or another protected settings path in the workspace is a symbolic link, a command in the box could replace the link with a folder of its own, and the agent would read its settings from there. The box now does not start and says which link to replace. Found by writing the box for Windows. The same now holds for a junction on Windows, also inside a skill folder.
+- Shell gate: if `.claude` or another protected settings path in the workspace is a symbolic link, a command in the box could replace the link with a folder of its own, and the agent would read its settings from there. The box now does not start and says which link to replace. Found by writing the box for Windows.
 - Shell gate: a `PATH` that contains the home folder itself made the box's self-check fail; that entry is now skipped.
+
+### Release boundary
+
+`1.0.0rc5` is a public release candidate. It is not v1.0 final. The boundary of 1.0.0rc4 below still applies, native Windows without a box included.
 
 ## 1.0.0rc4
 
