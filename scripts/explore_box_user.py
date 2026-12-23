@@ -231,6 +231,29 @@ def block_network(sddl, layers):
         MADE.append(ident.value)
 
 
+def block_names(sddl):
+    import uuid
+
+    f = c.WinDLL("fwpuclnt")
+    engine = H()
+    f.FwpmEngineOpen0(None, 10, None, None, c.byref(engine))
+    sd, n = P(), D()
+    ok(a.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, c.byref(sd), c.byref(n)), "sddl")
+    blob = BLOB(n.value, sd)
+    interface = c.create_string_buffer(uuid.UUID("45776b01-5956-4485-9f80-f428f7d60129").bytes_le, 16)
+    conds = (COND * 2)(
+        COND(guid("7c9c7d9f-0075-4d35-a0d1-8311c4cf6af1"), 0, VALUE(11, c.cast(interface, P))),
+        COND(guid("9bf0ee66-06c9-41b9-84da-288cb43af51f"), 0, VALUE(14, c.cast(c.pointer(blob), P))),
+    )
+    item = FILTER()
+    item.display = DISPLAY("AiNIR box test names", None)
+    item.layer = guid("75a89dda-95e4-40f3-adc7-7688a9c847e1")
+    item.count, item.conditions = 2, c.cast(conds, P)
+    item.action.type = 0x1001
+    ident = c.c_uint64()
+    print("rpc filter", hex(f.FwpmFilterAdd0(engine, c.byref(item), None, c.byref(ident)) & 0xFFFFFFFF), ident.value)
+
+
 def set_label(path, level):
     dec(a.GetSecurityDescriptorSacl, w.BOOL, P, c.POINTER(w.BOOL), c.POINTER(P), c.POINTER(w.BOOL))
     dec(a.SetNamedSecurityInfoW, D, S, c.c_int, D, P, P, P, P)
@@ -318,18 +341,16 @@ print(json.dumps(out))''')
             ac.set_access(str(ws / ".git" / "config"), who, deny=ac.CHANGE)
             ac.set_access(str(ws / ".git" / "hooks"), who, deny=ac.CHANGE)
 
-    users, auth, interactive = "S-1-5-32-545", "S-1-5-11", "S-1-5-4"
+    users, auth = "S-1-5-32-545", "S-1-5-11"
     small = [everyone, restricted, users, wsid, account]
-    full = [*small, auth, interactive]
-    naive = f"O:SYG:SYD:(A;;CC;;;{account})"
-    condition = f'O:SYG:SYD:(A;;CC;;;{account})(XA;;CC;;;WD;(Member_of {{SID({account})}}))'
-    group = f'O:SYG:SYD:(A;;CC;;;{account})(XA;;CC;;;WD;(Member_of {{SID({user_sid})}}))'
+    outside = "".join(f"(XA;;CC;;;{x};(Not_Member_of {{SID(AU)}}))" for x in ("WD", "BU", "RC"))
+    inverse = f"O:SYG:SYD:(A;;CC;;;{account}){outside}S:(ML;;NW;;;S-1-16-0)"
     variants = {
-        "small": (small, 7936, 0, None),
-        "full": (full, 7936, 0, None),
-        "full, naive filter": (full, 7936, 0, naive),
-        "full, conditional filter": (full, 7936, 0, condition),
-        "full, conditional group filter, root deny": (full, 7936, 0, group),
+        "small, inverse filter": (small, 7936, 0, inverse),
+        "no Everyone": ([restricted, users, wsid, account], 7936, 0, inverse),
+        "no RESTRICTED": ([everyone, users, wsid, account], 7936, 0, inverse),
+        "rpc filter": (small, 7936, 0, inverse),
+        "root deny": (small, 7936, 0, inverse),
     }
     for title, (restrict, level, traverse, sddl) in variants.items():
         print("=" * 20, title)
@@ -338,6 +359,8 @@ print(json.dumps(out))''')
                 block_network(sddl, LAYERS)
             except OSError as exc:
                 print("FILTER", exc)
+        if title == "rpc filter":
+            block_names(inverse)
         if "root deny" in title:
             begun = time.time()
             print(subprocess.run(["icacls", "C:\\", "/deny", f"*{user_sid}:(OI)(CI)(IO)(F)"], capture_output=True, text=True).stdout[-200:], "root deny", round(time.time() - begun, 1))
@@ -358,16 +381,17 @@ print(json.dumps(out))''')
                     return
                 out.seek(0)
                 text = out.read().decode("utf-8", "replace").strip()
-            if label == "payload" and text.startswith("{"):
-                print(f"[{label}] rc={code} {time.time() - begun:.1f}s")
-                for key, value in json.loads(text.splitlines()[0]).items():
+            found = [x for x in text.splitlines() if x.startswith("{") and "read_secret" in x]
+            if label == "payload" and found:
+                print(f"[{label}] rc={code} {time.time() - begun:.1f}s", text[:200] if not text.startswith("{") else "")
+                for key, value in json.loads(found[0]).items():
                     print(f"   {key:22} {value}")
             else:
                 print(f"[{label}] rc={hex(code)} {time.time() - begun:.1f}s " + " / ".join(x for x in text.splitlines() if x.strip())[-500:])
 
         run("payload", PYTHON, "payload.py", str(home), str(ws), str(port), str(os.getpid()), timeout=150)
         connect = "import socket; s=socket.create_connection((__import__('sys').argv[1], int(__import__('sys').argv[2])), 4); print('CONNECTED')"
-        for label, sids in (("all but user", [x for x in restrict if x != account]), ("everyone", [everyone, users]), ("ws", [wsid, users, auth])):
+        for label, sids in (("all but user", [x for x in restrict if x != account]), ("everyone", [everyone, users]), ("only everyone", [everyone]), ("only users", [users]), ("only restricted", [restricted]), ("restricted users", [restricted, users])):
             inner = {"argv": [PYTHON, "-c", connect, "1.1.1.1", "443"], "restrict": sids, "level": 0, "traverse": 0, "own": [wsid, account], "env": env, "cwd": str(ws), "timeout": 20}
             (ws / "inner.json").write_text(json.dumps(inner))
             run("escape: " + label, PYTHON, "-I", os.path.join(SHARED, "explore_box_user.py"), "--runner", str(ws / "inner.json"))
