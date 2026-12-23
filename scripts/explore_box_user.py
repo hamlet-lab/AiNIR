@@ -91,7 +91,7 @@ def runner(spec):
     logon = logon_sid(token)
     use = token
     if spec["restrict"] is not None:
-        texts = [logon, *spec["restrict"]]
+        texts = [*([] if spec.get("station") else [logon]), *spec["restrict"]]
         arr = (SA * len(texts))(*[SA(sid(t).value, 0) for t in texts])
         new = H()
         n = D()
@@ -122,6 +122,24 @@ def runner(spec):
     si.i, si.o, si.e = (k.GetStdHandle(x & 0xFFFFFFFF) for x in (-10, -11, -12))
     for x in {si.i, si.o, si.e}:
         k.SetHandleInformation(x, 1, 1)
+    if spec.get("station"):
+        u = c.WinDLL("user32", use_last_error=True)
+        dec(u.CreateWindowStationW, H, S, D, D, P)
+        dec(u.SetProcessWindowStation, w.BOOL, H)
+        dec(u.CreateDesktopW, H, S, S, P, D, D, P)
+        sd, n = P(), D()
+        ok(a.ConvertStringSecurityDescriptorToSecurityDescriptorW("D:" + "".join(f"(A;;GA;;;{t})" for t in ["SY", *spec["own"]]) + "S:(ML;;NW;;;LW)", 1, c.byref(sd), c.byref(n)), "station sddl")
+
+        class SAT(c.Structure):
+            _fields_ = [("n", D), ("sd", P), ("inherit", w.BOOL)]
+
+        attributes = SAT(c.sizeof(SAT), sd, False)
+        name = f"ainir{os.getpid()}"
+        station = u.CreateWindowStationW(name, 0, 0x37F, c.byref(attributes))
+        ok(station, "station")
+        ok(u.SetProcessWindowStation(station), "set station")
+        ok(u.CreateDesktopW("box", None, None, 0, 0x1FF, c.byref(attributes)), "desktop")
+        si.desktop = name + "\\box"
     line = c.create_unicode_buffer(subprocess.list2cmdline(spec["argv"]))
     ok(a.CreateProcessAsUserW(use, spec["argv"][0], line, None, None, True, 0x400 | 0x08000000, block(spec["env"]), spec["cwd"], c.byref(si), c.byref(pi)), "CreateProcessAsUser")
     if k.WaitForSingleObject(pi.p, spec["timeout"] * 1000):
@@ -205,7 +223,7 @@ LAYERS = {
 MADE = []
 
 
-def block_network(sddl, layers):
+def block_network(sddl, layers, match=0):
     f = c.WinDLL("fwpuclnt")
     dec(f.FwpmEngineOpen0, D, S, D, P, P, c.POINTER(H))
     dec(f.FwpmFilterAdd0, D, H, P, P, c.POINTER(c.c_uint64))
@@ -219,7 +237,7 @@ def block_network(sddl, layers):
     ok(a.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, c.byref(sd), c.byref(n)), "sddl")
     blob = BLOB(n.value, sd)
     for name in layers:
-        cond = COND(guid("af043a0a-b34d-4f86-979c-c90371af6e66"), 0, VALUE(14, c.cast(c.pointer(blob), P)))
+        cond = COND(guid("af043a0a-b34d-4f86-979c-c90371af6e66"), match, VALUE(14, c.cast(c.pointer(blob), P)))
         item = FILTER()
         item.display = DISPLAY("AiNIR box test", None)
         item.flags = 0
@@ -231,7 +249,7 @@ def block_network(sddl, layers):
         MADE.append(ident.value)
 
 
-def block_names(sddl):
+def block_names(sddl, count, match):
     import uuid
 
     f = c.WinDLL("fwpuclnt")
@@ -243,15 +261,16 @@ def block_names(sddl):
     interface = c.create_string_buffer(uuid.UUID("45776b01-5956-4485-9f80-f428f7d60129").bytes_le, 16)
     conds = (COND * 2)(
         COND(guid("7c9c7d9f-0075-4d35-a0d1-8311c4cf6af1"), 0, VALUE(11, c.cast(interface, P))),
-        COND(guid("9bf0ee66-06c9-41b9-84da-288cb43af51f"), 0, VALUE(14, c.cast(c.pointer(blob), P))),
+        COND(guid("9bf0ee66-06c9-41b9-84da-288cb43af51f"), match, VALUE(14, c.cast(c.pointer(blob), P))),
     )
     item = FILTER()
     item.display = DISPLAY("AiNIR box test names", None)
     item.layer = guid("75a89dda-95e4-40f3-adc7-7688a9c847e1")
-    item.count, item.conditions = 2, c.cast(conds, P)
+    item.count, item.conditions = count, c.cast(conds, P)
     item.action.type = 0x1001
     ident = c.c_uint64()
     print("rpc filter", hex(f.FwpmFilterAdd0(engine, c.byref(item), None, c.byref(ident)) & 0xFFFFFFFF), ident.value)
+    MADE.append(ident.value)
 
 
 def set_label(path, level):
@@ -343,24 +362,47 @@ print(json.dumps(out))''')
 
     users, auth = "S-1-5-32-545", "S-1-5-11"
     small = [everyone, restricted, users, wsid, account]
-    outside = "".join(f"(XA;;CC;;;{x};(Not_Member_of {{SID(AU)}}))" for x in ("WD", "BU", "RC"))
-    inverse = f"O:SYG:SYD:(A;;CC;;;{account}){outside}"
-    naive = f"O:SYG:SYD:(A;;CC;;;{account})"
+    others = f"O:SYG:SYD:(D;;CC;;;{account})" + "".join(f"(A;;CC;;;{x})" for x in ("WD", "AU", "BU", "RC", "AC", "S-1-15-2-2"))
     variants = {
-        "naive filter": (small, 7936, 0, naive),
-        "inverse filter": (small, 7936, 0, inverse),
-        "inverse and rpc filter": (small, 7936, 0, inverse),
-        "root deny": (small, 7936, 0, inverse),
+        "all but the box": (small, 7936, 0, others),
+        "own window station": (small, 7936, 0, others),
+        "names: interface only": (small, 7936, 0, others),
+        "names: not equal": (small, 7936, 0, others),
     }
+    container, _ = ac.profile("ainir.explore.net")
+    ac.set_access(sys.base_prefix, container, allow=ac.READ)
+
+    def neighbours():
+        """Others on this computer must stay online."""
+        done = []
+        socket.create_connection(("1.1.1.1", 443), 5).close()
+        done.append("host")
+        with tempfile.TemporaryFile() as out, open(os.devnull, "rb") as nul:
+            process = ac.start([PYTHON, "-c", "import socket; socket.create_connection(('1.1.1.1', 443), 5); print('CONTAINER ONLINE')"], sid=container, cwd=sys.base_prefix, environment={**env, "TEMP": sys.base_prefix}, capabilities=[ac.INTERNET_CLIENT], stdin=nul.fileno(), stdout=out.fileno(), stderr=out.fileno())
+            process.wait(20)
+            process.close()
+            out.seek(0)
+            done.append(out.read().decode()[-60:].strip())
+        try:
+            done.append("dns " + socket.gethostbyname("example.org"))
+        except OSError as exc:
+            done.append(f"dns {exc}")
+        done.append("service " + subprocess.run(["powershell", "-NoProfile", "-Command", "(Invoke-WebRequest -UseBasicParsing https://example.com).StatusCode"], capture_output=True, text=True).stdout.strip())
+        return done
+    print("neighbours before", neighbours())
     for title, (restrict, level, traverse, sddl) in variants.items():
         print("=" * 20, title)
         if sddl:
             try:
-                block_network(sddl, LAYERS)
+                block_network(sddl, LAYERS, 11)
             except OSError as exc:
                 print("FILTER", exc)
-        if title == "inverse and rpc filter":
-            block_names(inverse)
+        station = title != "all but the box"
+        if title.startswith("names: interface"):
+            block_names(others, 1, 0)
+        if title.startswith("names: not"):
+            block_names(others, 2, 11)
+        print("neighbours", neighbours())
         if "root deny" in title:
             begun = time.time()
             print(subprocess.run(["icacls", "C:\\", "/deny", f"*{user_sid}:(OI)(CI)(IO)(F)"], capture_output=True, text=True).stdout[-200:], "root deny", round(time.time() - begun, 1))
@@ -373,7 +415,7 @@ print(json.dumps(out))''')
                 program = os.environ["COMSPEC"]
             begun = time.time()
             with tempfile.TemporaryFile() as out:
-                spec = {"argv": [program, *argv[1:]], "restrict": restrict, "level": level, "traverse": traverse, "own": [wsid, account], "env": {**env, **(extra_env or {})}, "cwd": str(ws), "timeout": timeout}
+                spec = {"argv": [program, *argv[1:]], "restrict": restrict, "level": level, "traverse": traverse, "own": [wsid, account], "env": {**env, **(extra_env or {})}, "cwd": str(ws), "timeout": timeout, "station": station}
                 try:
                     code = start(password, spec, out)
                 except OSError as exc:
@@ -395,7 +437,7 @@ print(json.dumps(out))''')
             inner = {"argv": [PYTHON, "-c", connect, "1.1.1.1", "443"], "restrict": sids, "level": 0, "traverse": 0, "own": [wsid, account], "env": env, "cwd": str(ws), "timeout": 20}
             (ws / "inner.json").write_text(json.dumps(inner))
             run("escape: " + label, PYTHON, "-I", os.path.join(SHARED, "explore_box_user.py"), "--runner", str(ws / "inner.json"))
-        for one in (everyone, users, restricted, account, wsid):
+        for one in (everyone, users, restricted, account, wsid, "disable", "disable all"):
             run("impersonate " + one, PYTHON, "-I", os.path.join(SHARED, "explore_box_user.py"), "--impersonate", one)
         run("host still online?", PYTHON, "-c", "print(1)")
         print("host connects:", socket.create_connection(("1.1.1.1", 443), 5) is not None)
@@ -423,7 +465,17 @@ def impersonate(text):
     dec(a.SetThreadToken, w.BOOL, P, H)
     token, new, thread = H(), H(), H()
     ok(a.OpenProcessToken(k.GetCurrentProcess(), 0xF01FF, c.byref(token)), "open")
-    ok(a.CreateRestrictedToken(token, 0, 0, None, 0, None, 1, (SA * 1)(SA(sid(text).value, 0)), c.byref(new)), "restrict")
+    if text.startswith("disable"):
+        n = D()
+        a.GetTokenInformation(token, 1, None, 0, c.byref(n))
+        me = c.create_string_buffer(n.value)
+        ok(a.GetTokenInformation(token, 1, me, n, c.byref(n)), "user")
+        off = [P.from_buffer(me).value]
+        if text == "disable all":
+            off += [sid(x).value for x in ("S-1-5-11", "S-1-5-32-545", "S-1-5-4", "S-1-2-1")]
+        ok(a.CreateRestrictedToken(token, 0, len(off), (SA * len(off))(*[SA(x, 0) for x in off]), 0, None, 0, None, c.byref(new)), "disable")
+    else:
+        ok(a.CreateRestrictedToken(token, 0, 0, None, 0, None, 1, (SA * 1)(SA(sid(text).value, 0)), c.byref(new)), "restrict")
     ok(a.DuplicateTokenEx(new, 0xF01FF, None, 2, 2, c.byref(thread)), "duplicate")
     warm = socket.socket()
     warm.close()
