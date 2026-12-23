@@ -2,7 +2,6 @@ name: public-demo-ci
 
 on:
   push:
-    branches-ignore: [claude/shell-gate-windows]  # temporary, while exploring
   pull_request:
 
 permissions:
@@ -169,7 +168,7 @@ jobs:
         run: python scripts/check_distribution_contracts.py
       - name: Check private-file permissions (Windows access lists, POSIX modes), receipt locking and the signed proxy configuration on this OS
         run: python -m pytest -q -p no:cacheprovider -rs tests/test_private_paths.py tests/test_mcp_proxy_config.py tests/test_mcp_protocol_versions.py
-      - name: Shell gate on this OS (macOS with sandbox-exec, Windows without a box)
+      - name: Shell gate on this OS (macOS with sandbox-exec, Windows before box-setup)
         if: ${{ !cancelled() }}
         env:
           AINIR_REQUIRE_BOX: ${{ matrix.os == 'macos-latest' && '1' || '0' }}
@@ -242,3 +241,42 @@ jobs:
           python -m pip install -c requirements.lock.txt -e .
       - name: Build the documented proxy-user setup with real macOS users (dscl) and attack it as the agent
         run: sudo "$(command -v python)" scripts/check_separate_os_user.py
+
+  windows-box:
+    name: windows-box-${{ matrix.who }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        who: [administrator, standard-user]
+    steps:
+      # Pinned to actions/checkout v5 release tag commit 93cb6efe18208431cddfb8368fd83d5badbf9bfd.
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      # Pinned to actions/setup-python v6 release tag commit a309ff8b426b58ec0e2a45f0f869d46889d02405.
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: requirements.lock.txt
+      - name: Install package with locked constraints
+        run: python -m pip install -c requirements.lock.txt -e ".[dev]"
+      - name: Make the box
+        if: matrix.who == 'administrator'
+        run: python -u -m ainir shell box-setup
+      - name: Shell gate and its box, as an administrator
+        if: matrix.who == 'administrator'
+        env:
+          AINIR_REQUIRE_BOX: '1'
+        run: python -m pytest -q -p no:cacheprovider -rs tests/test_shell_gate_windows_box.py tests/test_shell_gate_box.py tests/test_shell_gate_verdicts.py
+      - name: Malicious skill demo with the box
+        if: ${{ !cancelled() && matrix.who == 'administrator' }}
+        run: python -m ainir demo skill-attack
+      - name: Undo it, and check that nothing is left
+        if: ${{ !cancelled() && matrix.who == 'administrator' }}
+        run: python -u scripts/check_windows_box_removed.py
+      - name: The same box and tests for a standard user
+        if: matrix.who == 'standard-user'
+        run: python -u scripts/check_windows_box_standard_user.py

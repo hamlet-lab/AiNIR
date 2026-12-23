@@ -126,11 +126,12 @@ class Api:  # pragma: no cover - Windows only
 
 def _box_token(api: Api, identities: list[str]) -> tuple[Any, str]:  # pragma: no cover - Windows only
     token = api.own_token(0xF01FF)
+    account = api.token_sid(token, 1, 0)
     logon = api.token_sid(token, 28, 8)
     # Windows' own files are open to Everyone or Users, reading the registry
-    # to RESTRICTED, the desktop below to the logon.  The account itself is
-    # left out on purpose.
-    names = [logon, EVERYONE, USERS, RESTRICTED, *identities]
+    # to RESTRICTED, the desktop below to the logon, and the pipes Git Bash
+    # makes for itself to the account.  No workspace names the account.
+    names = [logon, EVERYONE, USERS, RESTRICTED, account, *identities]
     limits = (SidAndAttributes * len(names))(*[SidAndAttributes(api.sid(name), 0) for name in names])
     box = _H()
     # 1: drop every privilege except being allowed to walk through folders.

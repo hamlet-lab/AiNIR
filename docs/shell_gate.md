@@ -115,6 +115,7 @@ What is different from Linux and macOS:
 - **No servers in the box.** The filter also blocks connections inside the box. Tests that start a server on localhost fail there, and so does Python's `asyncio`, which opens such a connection to itself. Run them outside, or sign them as a network task.
 - **Drives without access lists.** The box can read what is on a FAT or exFAT drive, or on a drive added after setup. Run setup again for a new fixed drive.
 - **Approved skills run from their own folder**, checked just before they start, as on macOS.
+- **Two boxes at the same time** cannot open each other's workspace or processes, but both run as the same account, so one could disturb the Git Bash programs of the other.
 - The first run in a workspace takes longer, because Windows writes the entries file by file.
 
 ## Why not a list of dangerous commands
