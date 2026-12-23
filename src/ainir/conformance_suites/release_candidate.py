@@ -101,7 +101,7 @@ def _manifest_check() -> dict[str, Any]:
         return _step("v1_rc_manifest", "failed", errors=[f"manifest_parse_error:{type(exc).__name__}:{exc}"])
     errors: list[str] = []
     expected = {
-        "status": "rc_candidate_4",
+        "status": "rc_candidate_5",
         "python_distribution_name": "ainir",
         "python_distribution_version": __version__,
         "release_tag": __release_tag__,
