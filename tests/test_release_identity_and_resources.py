@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_python_release_identity_has_one_source_and_matches_manifest():
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert 'name = "ainir"' in pyproject
-    assert 'dynamic = ["version"]' in pyproject
+    assert 'dynamic = ["version", "readme"]' in pyproject
     assert 'version = {attr = "ainir._version.__version__"}' in pyproject
     assert 'version = "0.1.0"' not in pyproject
     assert 'license = "Apache-2.0"' in pyproject
