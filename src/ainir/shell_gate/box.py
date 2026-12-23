@@ -214,6 +214,23 @@ class Box:
         seen = LiveFacts(roots=[self.workspace], gate_dir=self.gate_dir).git(self.workspace)
         return not seen.get("problem") and not seen.get("odd_keys") and not seen.get("hooks")
 
+    def _pinned(self) -> list[str]:
+        """Folders on the way to something read-only, outermost first.  A
+        command that could rename one could put another in its place, with its
+        own version of the file (``mv scripts old; mkdir scripts``)."""
+
+        if not self.write:
+            return []
+        roots = [self.workspace, *self.extra_roots]
+        files = [os.path.join(root, *name.split("/")) for root in roots for name in READ_ONLY_IN_WORKSPACE]
+        found = {os.path.join(root, ".git") for root in roots}
+        for path in [*files, *self.host_files]:
+            folder = os.path.dirname(path)
+            while any(folder != root and _within(folder, root) for root in roots):
+                found.add(folder)
+                folder = os.path.dirname(folder)
+        return sorted(item for item in found if os.path.isdir(item) and not os.path.islink(item))
+
     # -- commands --
 
     def command(self, argv: Sequence[str]) -> list[str]:
@@ -245,11 +262,10 @@ class Box:
         for root in (self.workspace, *self.extra_roots):
             if os.path.isdir(root):
                 out += [bind if root == self.workspace else "--bind", root, root]
+        # A mount point cannot be renamed.
+        for folder in self._pinned():
+            out += ["--bind", folder, folder]
         for root in (self.workspace, *self.extra_roots):
-            # A mount point cannot be renamed, so `.git` cannot be swapped for
-            # another one while the box runs.
-            if self.write and os.path.isdir(os.path.join(root, ".git")) and not os.path.islink(os.path.join(root, ".git")):
-                out += ["--bind", os.path.join(root, ".git"), os.path.join(root, ".git")]
             for name in READ_ONLY_IN_WORKSPACE:
                 path = os.path.join(root, *name.split("/"))
                 if os.path.exists(path) and not os.path.islink(path):
@@ -289,6 +305,9 @@ class Box:
             lines.append("(allow file-write* " + " ".join(f"(subpath {_scheme(item)})" for item in writable) + ")")
         protected = [os.path.join(root, *name.split("/")) for root in (self.workspace, *self.extra_roots) for name in READ_ONLY_IN_WORKSPACE]
         lines.append("(deny file-write* " + " ".join(f"(subpath {_scheme(item)})" for item in [*protected, *self.host_files, *self._copies]) + ")")
+        pinned = self._pinned()
+        if pinned:
+            lines.append("(deny file-write-unlink " + " ".join(f"(literal {_scheme(item)})" for item in pinned) + ")")
         lines.append(f"(deny file-read* file-write* (subpath {_scheme(self.gate_dir)}))")
         lines.append(f"(allow file-read* file-write* (subpath {_scheme(temp)}))")
         if self.network:
