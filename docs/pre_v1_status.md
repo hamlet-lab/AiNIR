@@ -7,7 +7,7 @@ The public repository and the `ainir` Python distribution expose a bounded seman
 ## Current status
 
 ```text
-status: v1.0.0rc3 public RC
+status: v1.0.0rc4 public RC
 public_release_type: published bounded demo
 python_distribution: ainir
 production_runtime_ready: false

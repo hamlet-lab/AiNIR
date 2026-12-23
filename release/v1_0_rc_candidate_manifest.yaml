@@ -1,10 +1,10 @@
-release_candidate: AiNIR v1.0.0 RC3
-status: rc_candidate_3
+release_candidate: AiNIR v1.0.0 RC4
+status: rc_candidate_4
 python_distribution_name: ainir
-python_distribution_version: 1.0.0rc3
-release_tag: v1.0.0-rc.3
+python_distribution_version: 1.0.0rc4
+release_tag: v1.0.0-rc.4
 npm_metadata_role: private_typescript_compile_fixture
-previous_public_candidate: AiNIR v1.0.0 RC2
+previous_public_candidate: AiNIR v1.0.0 RC3
 not_v1_final: true
 production_runtime_ready: false
 human_external_review: pending
@@ -54,7 +54,10 @@ known_limitations:
   - the MCP proxy forwards approved calls over stdio or Streamable HTTP to an unchanged upstream server, which performs the call; AiNIR itself executes no tool
   - proxy OAuth accepts JWT access tokens and client credentials only (no token introspection, no interactive upstream sign-in); no MCP Tasks, elicitation or sampling
   - tool results are inspected for shape, size and credential patterns, but injected instructions in them are not detected; after untrusted content, changes need a person
-  - Claude Desktop, Cursor and VS Code are not run in CI; their configuration formats are tested
+  - Claude Desktop, Cursor, VS Code, Codex, Windsurf and Gemini CLI are not run in CI; their configuration formats are tested
+  - the shell gate has no box on native Windows, so scripts and test runs are refused there; WSL2, Linux and macOS have one
+  - the shell gate was tried with Claude Code but not with a real Codex, and does not cover an agent's own file, web and MCP tools
+  - unreviewed code in the shell gate's box can still read and change the workspace
   - MCP descriptions and annotations remain untrusted and a passed assessment is not proof of server/tool safety
   - no v1 final stability claim
 required_checks:

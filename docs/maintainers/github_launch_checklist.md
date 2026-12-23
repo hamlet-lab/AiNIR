@@ -70,7 +70,7 @@ The public distribution identity is:
 
 ```text
 distribution: ainir
-current RC version: 1.0.0rc3
+current RC version: 1.0.0rc4
 ```
 
 The normal first-run path is:
