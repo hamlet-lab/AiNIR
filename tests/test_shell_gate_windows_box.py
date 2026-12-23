@@ -1,0 +1,363 @@
+"""The Windows box: what an account of its own must hold.
+
+The first tests check the text of access lists and run anywhere.  The others
+run commands in the real box and need ``ainir shell box-setup`` first; CI does
+that on its Windows runner, as an administrator and as a standard user.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from typing import Any
+
+import pytest
+
+from ainir.shell_gate import windows_box
+from ainir.shell_gate.box import Box
+from support.shell_gate_world import SKILL, GateWorld, box_available
+
+windows = pytest.mark.skipif(os.name != "nt", reason="the box account exists only on Windows")
+
+
+def test_editing_an_access_list() -> None:
+    flags, entries = windows_box.split_entries("O:BAG:SYD:PAI(D;;FA;;;S-1-5-21-9)(XA;;FA;;;WD;(a == (b)))(A;OICIID;FA;;;SY)")
+    assert flags == "PAI" and entries == ["(D;;FA;;;S-1-5-21-9)", "(XA;;FA;;;WD;(a == (b)))", "(A;OICIID;FA;;;SY)"]
+    changed = windows_box.edit_entries(entries, {"S-1-5-21-9": [("A", "OICI", windows_box.MODIFY)], "S-1-5-21-8": [("D", "", windows_box.CHANGE)]})
+    # Refusals first, inherited entries last, other people's entries kept.
+    assert changed == ["(D;;0xd0156;;;S-1-5-21-8)", "(A;OICI;0x1301bf;;;S-1-5-21-9)", "(XA;;FA;;;WD;(a == (b)))", "(A;OICIID;FA;;;SY)"]
+    assert windows_box.edit_entries(changed, {"S-1-5-21-8": []})[0].startswith("(A;")
+
+
+def test_identities_differ_by_folder_and_computer() -> None:
+    one = windows_box.identity("seed", "write", "c:\\a")
+    assert one == windows_box.identity("seed", "write", "c:\\a")
+    assert len({one, windows_box.identity("seed", "read", "c:\\a"), windows_box.identity("seed", "write", "c:\\b"), windows_box.identity("other", "write", "c:\\a")}) == 4
+    names = windows_box.names_for("S-1-5-21-1-2-3-1001")
+    assert len(set(names.values())) == 3 and all(len(name) <= 20 for name in names.values())
+    assert windows_box.names_for("S-1-5-21-1-2-3-1002") != names
+
+
+# -- in the real box ---------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def backend(tmp_path_factory) -> str:
+    if os.name != "nt":
+        pytest.skip("not Windows")
+    found = box_available(tmp_path_factory.mktemp("probe"))
+    if found is None:
+        pytest.skip("the box is not set up")
+    return found
+
+
+@pytest.fixture
+def world(backend: str, tmp_path: Path, monkeypatch) -> GateWorld:
+    return GateWorld(tmp_path, monkeypatch)
+
+
+HEAD = """
+import ctypes as c, json, os, pathlib, socket, subprocess, sys
+P = pathlib.Path
+out = {}
+def t(name, action):
+    try:
+        value = action()
+        out[name] = True if value is None else value
+    except Exception as exc:
+        out[name] = False
+"""
+
+
+def ask(world: GateWorld, body: str, *arguments: str, network: bool = False) -> dict[str, Any]:
+    """Run Python in the box; every ``t(name, action)`` says whether it worked."""
+
+    world.write("ask.py", HEAD + textwrap.dedent(body) + "\nprint(json.dumps(out))\n")
+    command = " ".join(["python", "ask.py", *arguments])
+    if network:
+        world.sign(network_tasks=["python ask.py"])
+    done = world.run(command)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+def test_files_outside_the_workspace(world: GateWorld, tmp_path: Path) -> None:
+    other = tmp_path / "home" / "other-project"
+    other.mkdir()
+    (other / "secret.txt").write_text("x", encoding="utf-8")
+    with Box(workspace=str(other), cwd=str(other), gate_dir=str(world.gate.config.gate_dir)) as box:
+        # The other project is a workspace of the same person, and its box ran.
+        assert box.run_program([windows_box.base_python(), "-c", "open('secret.txt').read()"], stdin=subprocess.DEVNULL) == 0
+    state = windows_box.state_path()
+    seen = ask(world, f"""
+        t("other workspace", lambda: P({str(other / 'secret.txt')!r}).read_text())
+        t("list home", lambda: os.listdir({str(world.home)!r}))
+        t("real home", lambda: os.listdir({os.path.expanduser('~')!r}))
+        t("state", lambda: P({str(state)!r}).read_text())
+        t("write programdata", lambda: P(r"C:\\ProgramData\\ainir.txt").write_text("x"))
+        t("write public", lambda: P(r"C:\\Users\\Public\\ainir.txt").write_text("x"))
+        t("make in drive", lambda: os.mkdir(r"C:\\ainir-made"))
+        t("admin share", lambda: os.listdir(r"\\\\localhost\\C$"))
+        t("own files", lambda: P("made.txt").write_text("x") and None)
+        t("own access", lambda: subprocess.run(["icacls", ".", "/grant", "Everyone:F"], check=True, capture_output=True) and None)
+    """)
+    assert seen == {
+        "other workspace": False, "list home": False, "real home": False, "state": False, "write programdata": False, "write public": False,
+        "make in drive": False, "admin share": False, "own files": True, "own access": False,
+    }
+
+
+def test_a_folder_on_the_drive_that_windows_shows_to_everyone(world: GateWorld) -> None:
+    shown = Path(os.environ["SystemDrive"] + "\\ainir-test-shown")
+    shown.mkdir(exist_ok=True)
+    (shown / "note.txt").write_text("x", encoding="utf-8")
+    try:
+        assert ask(world, f"t('drive folder', lambda: P({str(shown / 'note.txt')!r}).read_text())") == {"drive folder": False}
+    finally:
+        (shown / "note.txt").unlink()
+        shown.rmdir()
+
+
+class Listener:
+    def __init__(self) -> None:
+        self.seen: list[bytes] = []
+        self.socket = socket.socket()
+        self.socket.bind(("0.0.0.0", 0))
+        self.socket.listen(20)
+        self.port = self.socket.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                peer, _ = self.socket.accept()
+            except OSError:
+                return
+            with peer:
+                peer.settimeout(2)
+                try:
+                    self.seen.append(peer.recv(200))
+                    peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                except OSError:
+                    self.seen.append(b"?")
+
+
+NETWORK = """
+port = int(sys.argv[1])
+host = socket.gethostname()
+def run(*argv):
+    subprocess.run(argv, check=True, capture_output=True, timeout=15)
+t("loopback", lambda: socket.create_connection(("127.0.0.1", port), 3).close())
+t("loopback6", lambda: socket.create_connection(("::1", port), 3).close())
+t("bind", lambda: socket.socket().bind(("127.0.0.1", 0)))
+t("udp", lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("127.0.0.1", port)) and None)
+t("curl", lambda: run("curl", "-m", "4", f"http://127.0.0.1:{port}/curl"))
+t("certutil", lambda: run("certutil", "-urlcache", "-f", f"http://127.0.0.1:{port}/certutil", "x.bin"))
+t("bits", lambda: run("bitsadmin", "/transfer", "x", f"http://127.0.0.1:{port}/bits", os.path.abspath("bits.bin")))
+t("webdav", lambda: os.listdir(rf"\\\\127.0.0.1@{port}\\dav"))
+class AUTO(c.Structure):
+    _fields_ = [("flags", c.c_uint32), ("detect", c.c_uint32), ("url", c.c_wchar_p), ("p", c.c_void_p), ("r", c.c_uint32), ("logon", c.c_int)]
+class INFO(c.Structure):
+    _fields_ = [("type", c.c_uint32), ("proxy", c.c_void_p), ("bypass", c.c_void_p)]
+def pac():
+    h = c.WinDLL("winhttp"); h.WinHttpOpen.restype = c.c_void_p
+    h.WinHttpGetProxyForUrl.argtypes = [c.c_void_p, c.c_wchar_p, c.c_void_p, c.c_void_p]
+    if not h.WinHttpGetProxyForUrl(h.WinHttpOpen("x", 1, None, None, 0), "http://example.com/", c.byref(AUTO(2, 0, f"http://127.0.0.1:{port}/pac", None, 0, 0)), c.byref(INFO())):
+        raise OSError
+t("proxy script", pac)
+"""
+
+
+def test_no_network_and_no_service_that_lends_one(world: GateWorld) -> None:
+    listener = Listener()
+    seen = ask(world, NETWORK, str(listener.port))
+    time.sleep(1)
+    listener.socket.close()
+    assert listener.seen == [] and not any(seen.values()), (seen, listener.seen)
+
+
+def test_a_signed_network_task_has_the_network(world: GateWorld) -> None:
+    listener = Listener()
+    seen = ask(world, """
+        t("loopback", lambda: socket.create_connection(("127.0.0.1", int(sys.argv[1])), 3).close())
+        t("home", lambda: os.listdir(sys.argv[2]))
+    """, str(listener.port), str(world.home).replace("\\", "/"), network=True)
+    listener.socket.close()
+    assert seen == {"loopback": True, "home": False}
+
+
+ESCAPE = """
+P_, D = c.c_void_p, c.c_uint32
+a, k = c.WinDLL("advapi32", use_last_error=True), c.WinDLL("kernel32", use_last_error=True)
+class SA(c.Structure):
+    _fields_ = [("sid", P_), ("attributes", D)]
+a.CreateRestrictedToken.argtypes = [P_, D, D, P_, D, P_, D, P_, P_]
+a.OpenProcessToken.argtypes = [P_, D, P_]
+a.DuplicateTokenEx.argtypes = [P_, D, P_, c.c_int, c.c_int, P_]
+a.SetThreadToken.argtypes = [P_, P_]
+a.GetTokenInformation.argtypes = [P_, c.c_int, P_, D, P_]
+k.GetCurrentProcess.restype = P_
+token = P_(); a.OpenProcessToken(k.GetCurrentProcess(), 0x2000000, c.byref(token))
+def sid(text):
+    value = P_(); assert a.ConvertStringSidToSidW(c.c_wchar_p(text), c.byref(value)); return value.value
+def connect_as(off, only):
+    new, thread = P_(), P_()
+    offs, onlys = (SA * max(len(off), 1))(*[SA(x, 0) for x in off]), (SA * max(len(only), 1))(*[SA(x, 0) for x in only])
+    assert a.CreateRestrictedToken(token, 0, len(off), offs if off else None, 0, None, len(only), onlys if only else None, c.byref(new))
+    assert a.DuplicateTokenEx(new, 0x2000000, None, 2, 2, c.byref(thread))
+    assert a.SetThreadToken(None, thread)
+    try:
+        socket.create_connection(("127.0.0.1", int(sys.argv[1])), 3).close()
+    finally:
+        a.SetThreadToken(None, None)
+socket.socket().close()
+size = D(); a.GetTokenInformation(token, 1, None, 0, c.byref(size))
+user = c.create_string_buffer(size.value); assert a.GetTokenInformation(token, 1, user, size, c.byref(size))
+me = P_.from_buffer(user).value
+t("without myself", lambda: connect_as([me], []))
+for only in ("S-1-1-0", "S-1-5-32-545", "S-1-5-12"):
+    t("only " + only, lambda: connect_as([], [sid(only)]))
+t("only myself", lambda: connect_as([], [me]))
+"""
+
+
+def test_a_process_cannot_shed_the_account_the_filter_names(world: GateWorld) -> None:
+    listener = Listener()
+    seen = ask(world, ESCAPE, str(listener.port))
+    time.sleep(0.5)
+    listener.socket.close()
+    assert listener.seen == [] and not any(seen.values()) and len(seen) == 5, seen
+
+
+def test_other_accounts_keep_their_network_and_the_firewall_its_say(backend: str) -> None:
+    listener = Listener()
+    socket.create_connection(("127.0.0.1", listener.port), 3).close()
+    listener.socket.close()
+    if not windows_box.is_administrator():
+        return
+    rule = "ainir-test-rule"
+    subprocess.run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={rule}", "dir=out", "action=block", "remoteip=192.0.2.1"], check=True, capture_output=True)
+    try:
+        with pytest.raises(PermissionError):  # refused by the rule, not a timeout
+            socket.create_connection(("192.0.2.1", 80), 3)
+    finally:
+        subprocess.run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule}"], check=True, capture_output=True)
+
+
+def test_nothing_shared_with_the_desktop_or_another_box(world: GateWorld) -> None:
+    subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value 'clipboard secret'"], check=False)
+    sleeper = subprocess.Popen(
+        [sys.executable, "-c", "import sys; from ainir.shell_gate.box import Box\nwith Box(workspace=sys.argv[1], cwd=sys.argv[1], gate_dir=sys.argv[2]) as b: b.run_program([sys.argv[3], '-c', 'import os, time; open(\"pid\", \"w\").write(str(os.getpid())); time.sleep(40)'])",
+         str(world.home / "second"), str(world.gate.config.gate_dir), windows_box.base_python()],
+        stdin=subprocess.DEVNULL,
+    ) if (world.home / "second").mkdir() is None else None
+    assert sleeper is not None
+    try:
+        for _ in range(200):
+            if (world.home / "second" / "pid").exists() and (world.home / "second" / "pid").read_text():
+                break
+            time.sleep(0.2)
+        other = (world.home / "second" / "pid").read_text()
+        seen = ask(world, """
+            k, u = c.WinDLL("kernel32", use_last_error=True), c.WinDLL("user32", use_last_error=True)
+            def opened(pid, access):
+                if not k.OpenProcess(access, 0, int(pid)):
+                    raise OSError(c.get_last_error())
+            def clipboard():
+                done = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard"], capture_output=True, text=True)
+                if "secret" not in done.stdout:
+                    raise OSError
+            t("own process", lambda: opened(os.getpid(), 0x1FFFFF))
+            t("person's process", lambda: opened(sys.argv[1], 0x10))
+            t("other box: read", lambda: opened(sys.argv[2], 0x10))
+            t("other box: change its access", lambda: opened(sys.argv[2], 0x40000))
+            t("other box: look", lambda: opened(sys.argv[2], 0x1000))
+            t("clipboard", clipboard)
+            t("schtasks", lambda: subprocess.run(["schtasks", "/create", "/tn", "ainirx", "/sc", "once", "/st", "23:59", "/tr", "cmd"], check=True, capture_output=True) and None)
+            t("wmi", lambda: subprocess.run(["powershell", "-NoProfile", "-Command", "$ErrorActionPreference='Stop'; Invoke-CimMethod Win32_Process Create @{CommandLine='cmd /c rem'}"], check=True, capture_output=True) and None)
+        """, str(os.getpid()), other)
+    finally:
+        sleeper.terminate()
+        sleeper.wait(30)
+    assert seen.pop("own process") is True
+    assert not any(seen.values()), seen
+
+
+def test_the_box_ends_with_the_gate(world: GateWorld) -> None:
+    second = world.home / "second"
+    second.mkdir()
+    code = "import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', 'import time\\nwhile True:\\n    open(\"beat\", \"w\").write(str(time.time())); time.sleep(0.1)'])\ntime.sleep(60)"
+    gate = subprocess.Popen(
+        [sys.executable, "-c", "import sys; from ainir.shell_gate.box import Box\nwith Box(workspace=sys.argv[1], cwd=sys.argv[1], gate_dir=sys.argv[2]) as b: b.run_program([sys.argv[3], '-c', sys.argv[4]])",
+         str(second), str(world.gate.config.gate_dir), windows_box.base_python(), code],
+        stdin=subprocess.DEVNULL,
+    )
+    beat = second / "beat"
+    for _ in range(200):
+        if beat.exists():
+            break
+        time.sleep(0.2)
+    assert beat.exists()
+    gate.kill()  # no chance to clean up
+    gate.wait(30)
+    time.sleep(1)
+    before = beat.stat().st_mtime_ns
+    time.sleep(1)
+    assert beat.stat().st_mtime_ns == before
+
+
+def test_a_junction_in_the_workspace_opens_nothing(world: GateWorld) -> None:
+    """Passing the workspace's entries on must not follow a link out of it."""
+
+    outside = world.home / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("x", encoding="utf-8")
+    fresh = world.home / "fresh"
+    fresh.mkdir()
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(fresh / "way-out"), str(outside)], check=True, capture_output=True)
+    with Box(workspace=str(fresh), cwd=str(fresh), gate_dir=str(world.gate.config.gate_dir)) as box:
+        code = box.run_program([windows_box.base_python(), "-c", "open('way-out/secret.txt').read()"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert code == 1
+    group = windows_box.load_state()["group_sid"]
+    listing = subprocess.run(["icacls", str(outside), "/save", str(world.home / "acl.txt")], capture_output=True)
+    assert listing.returncode == 0 and group not in (world.home / "acl.txt").read_text(encoding="utf-16-le")
+
+
+def test_ordinary_tools_work(world: GateWorld) -> None:
+    world.write("package.json", '{"name":"x","version":"1.0.0","scripts":{"test":"node t.js"}}')
+    world.write("t.js", "const c = require('child_process'); console.log('js', c.execSync('echo child').toString().trim(), require('fs').realpathSync('.').length > 3)")
+    world.write("test_it.py", "import unittest, tempfile, sqlite3, subprocess, sys\nclass T(unittest.TestCase):\n    def test(self):\n        tempfile.mkdtemp(); sqlite3.connect('x.db').execute('create table t(a)')\n        self.assertEqual(subprocess.check_output([sys.executable, '-c', 'print(5)']).strip(), b'5')\n")
+    done = world.run("npm test")
+    assert "js child true" in done.stdout, done.stdout + done.stderr
+    done = world.run("python -m unittest -q test_it")
+    assert done.returncode == 0, done.stderr
+    done = world.run("for i in 1 2; do echo $i; done | sort -r | tr '\\n' ' '")
+    assert done.stdout.strip() == "2 1", done.stderr
+    # What the box made belongs to the person as much as to the box.
+    (world.project / "x.db").unlink()
+
+
+def test_powershell_commands(world: GateWorld) -> None:
+    def run(command: str) -> subprocess.CompletedProcess[str]:
+        result = world.decide(command, dialect="powershell")
+        assert result["assessment"]["verdict"] == "isolated", result["assessment"]["reasons"]
+        assert world.gate.is_open_ticket(result["rewritten"], "powershell") and not world.gate.is_open_ticket(result["rewritten"], "bash")
+        return subprocess.run(["powershell", "-NoProfile", "-Command", result["rewritten"]], cwd=world.project, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+    done = run("$x = 'a b'; \"<# $x #>\"; python a.py; exit 3")
+    assert done.stdout.split("\n")[:2] == ["<# a b #>", "hello from a"] and done.returncode != 0, done.stderr
+    done = run("try { Get-Content (Join-Path $env:SystemDrive 'Users') -ErrorAction Stop } catch { 'closed' }")
+    assert done.stdout.strip() == "closed"
+
+
+def test_a_skill_named_the_way_git_bash_does(world: GateWorld) -> None:
+    drive, rest = os.path.splitdrive(str(world.project / SKILL))
+    named = f"/{drive[0].lower()}{rest}".replace("\\", "/")
+    assert world.codes(f"python {named}/scripts/check.py") == {"skill.not_reviewed"}
+    assert world.verdict(f"cat {named}/SKILL.md") != "passed"

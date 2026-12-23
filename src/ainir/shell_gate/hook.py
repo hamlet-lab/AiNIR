@@ -77,7 +77,7 @@ def handle(event: Mapping[str, Any], gate: Gate, agent: str = "claude-code") -> 
         # A Monitor call may watch a socket instead of running a command.
         return None if tool == "Monitor" else _deny(name, "AiNIR refused this call: it has no command to check")
     dialect = SHELL_TOOLS[tool]
-    if dialect == "bash" and " shell run " in command and gate.is_open_ticket(command):
+    if "--ticket" in command and gate.is_open_ticket(command, dialect):
         return None
     result = gate.decide(
         command, cwd,
@@ -116,7 +116,7 @@ def explain(result: Mapping[str, Any]) -> str:
     if assessment["verdict"] == "isolated":
         box = assessment["box"]
         limits = [
-            "with network" if box["network"] else "no network",
+            "with network" if box["network"] else "no network except looking up names" if box["backend"] == "windows-account" else "no network",
             "no home folder",
             "workspace writable" if box["workspace"] == "write" else "workspace read-only",
             "agent and git settings read-only",

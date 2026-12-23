@@ -6,12 +6,8 @@ permissions:
   contents: read
 jobs:
   explore:
-    timeout-minutes: 9
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest]
+    timeout-minutes: 25
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
@@ -21,5 +17,10 @@ jobs:
           python-version: '3.11'
           cache: 'pip'
           cache-dependency-path: requirements.lock.txt
-      - run: python -m pip install -q -c requirements.lock.txt -e .
-      - run: python -u scripts/explore_box_user.py
+      - run: python -m pip install -q -c requirements.lock.txt -e ".[dev]"
+      - run: python -u -m ainir shell box-setup
+      - run: python -m pytest -q -p no:cacheprovider -rs -x --maxfail=40 tests/test_shell_gate_windows_box.py tests/test_shell_gate_box.py
+        env:
+          AINIR_REQUIRE_BOX: '1'
+      - run: python -m ainir demo skill-attack
+        if: ${{ !cancelled() }}

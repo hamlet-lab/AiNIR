@@ -114,7 +114,8 @@
         "backend": {
           "enum": [
             "bubblewrap",
-            "sandbox-exec"
+            "sandbox-exec",
+            "windows-account"
           ]
         },
         "network": {

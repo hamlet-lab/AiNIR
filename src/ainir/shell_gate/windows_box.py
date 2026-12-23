@@ -1,0 +1,858 @@
+"""The outer half of the Windows box: accounts, access lists, network filter.
+
+Windows has no program like bubblewrap.  What it does have, and what holds
+for every process whatever it does, is the account a process runs as.  So the
+box is an account of its own:
+
+* **files**: the account has no right to anybody's home folder, and the gate
+  denies it every folder that Windows would show to all accounts.  A run gets
+  its workspace by access lists that name the account *and* that workspace
+  (see :mod:`ainir.shell_gate.windows_runner` for why both);
+* **network**: a filter in Windows' own firewall engine lets every account
+  connect and bind except this one.  It names the account, not the program,
+  and a process cannot shed its account;
+* **the rest**: a lower integrity level, a separate window station and a job
+  that ends everything the command started.
+
+Making the account and the filter takes an administrator once
+(``ainir shell box-setup``).  Running commands does not.
+
+A second account without the filter runs the commands that the signed
+configuration lets use the network.
+"""
+from __future__ import annotations
+
+import base64
+import contextlib
+import ctypes as c
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+from typing import Any, Iterable, Iterator, Mapping, Sequence
+import uuid
+
+from . import windows_runner
+from .windows_runner import INTEGRITY_LEVEL, Api, ProcessInformation, StartupInfo, check, declare, environment_block
+
+SETUP_VERSION = 1
+# Rights, as the access list of a file names them.
+READ = 0x1200A9          # read and execute
+MODIFY = 0x1301BF        # read, write, execute, delete
+PASS = 0x1000A0          # see that a folder exists and go through it
+CHANGE = 0x0D0156        # write, append, attributes, delete, change the list or the owner
+TAKE_AWAY = 0x0D0040     # delete or rename, change the list or the owner
+FULL = 0x1F01FF
+_COMMENT = "AiNIR box: runs commands AiNIR could not prove"
+_SPACE = uuid.UUID("6f2ae1a4-6f0d-4a53-9d0c-0c1f4e3c1a57")
+_CONNECT = {
+    "connect4": "c38d57d1-05a7-4c33-904f-7fbceee60e82", "connect6": "4a72393b-319f-44bc-84c3-ba54dcb3b6b4",
+    "bind4": "1247d66d-0b60-4a15-8d44-7155d0f53a0c", "bind6": "55a650e1-5f0a-4eca-a653-88f53b26aa8c",
+}
+
+
+class WindowsBoxError(OSError):
+    """Windows refused a step; nothing was started."""
+
+
+_API: Any = None
+
+
+def api() -> Any:  # pragma: no cover - Windows only
+    global _API
+    if _API is None:
+        if sys.platform != "win32":
+            raise WindowsBoxError("this box exists only on Windows")
+        _API = Api()
+        _extend(_API)
+    return _API
+
+
+def _extend(it: Any) -> None:  # pragma: no cover - Windows only
+    P, D, H, S, I = c.c_void_p, c.c_uint32, c.c_void_p, c.c_wchar_p, c.c_int
+    PP, PD = c.POINTER(P), c.POINTER(D)
+    a, k = it.a, it.k
+    it.n = n = c.WinDLL("netapi32")
+    it.crypt = crypt = c.WinDLL("crypt32", use_last_error=True)
+    declare(a.GetNamedSecurityInfoW, D, S, I, D, PP, PP, PP, PP, PP)
+    declare(a.SetNamedSecurityInfoW, D, S, I, D, P, P, P, P)
+    declare(a.SetFileSecurityW, I, S, D, P)
+    declare(a.ConvertSecurityDescriptorToStringSecurityDescriptorW, I, P, D, D, PP, PD)
+    declare(a.GetSecurityDescriptorSacl, I, P, c.POINTER(I), PP, c.POINTER(I))
+    declare(a.LookupAccountNameW, I, S, S, P, PD, P, PD, PD)
+    declare(a.CreateProcessWithLogonW, I, S, S, S, D, S, P, D, P, S, P, P)
+    declare(a.LsaOpenPolicy, D, P, P, D, PP)
+    declare(a.LsaAddAccountRights, D, P, P, P, D)
+    declare(a.LsaClose, D, P)
+    declare(k.CreateJobObjectW, H, P, S)
+    declare(k.SetInformationJobObject, I, H, I, P, D)
+    declare(k.AssignProcessToJobObject, I, H, H)
+    declare(k.TerminateJobObject, I, H, D)
+    declare(k.ResumeThread, D, H)
+    declare(k.GetDriveTypeW, D, S)
+    declare(k.GetVolumeInformationW, I, S, P, D, P, P, PD, P, D)
+    declare(k.LockFileEx, I, H, D, D, D, D, P)
+    declare(crypt.CryptProtectData, I, P, S, P, P, P, D, P)
+    declare(crypt.CryptUnprotectData, I, P, P, P, P, P, D, P)
+    declare(n.NetUserAdd, D, S, D, P, PD)
+    declare(n.NetUserSetInfo, D, S, S, D, P, PD)
+    declare(n.NetUserGetInfo, D, S, S, D, PP)
+    declare(n.NetUserDel, D, S, S)
+    declare(n.NetApiBufferFree, D, P)
+    declare(n.NetLocalGroupAdd, D, S, D, P, PD)
+    declare(n.NetLocalGroupAddMembers, D, S, S, D, P, D)
+    declare(n.NetLocalGroupDel, D, S, S)
+
+
+# -- access lists ---------------------------------------------------------------
+
+
+def split_entries(text: str) -> tuple[str, list[str]]:
+    """``D:PAI(A;..)(D;..)`` as ``("PAI", ["(A;..)", "(D;..)"])``."""
+
+    body = text.partition("D:")[2]
+    start = body.find("(")
+    flags, rest = (body, "") if start < 0 else (body[:start], body[start:])
+    entries: list[str] = []
+    depth = begun = 0
+    for position, character in enumerate(rest):
+        if character == "(":
+            if depth == 0:
+                begun = position
+            depth += 1
+        elif character == ")":
+            depth -= 1
+            if depth == 0:
+                entries.append(rest[begun:position + 1])
+    return flags, entries
+
+
+def edit_entries(entries: Sequence[str], wanted: Mapping[str, Sequence[tuple[str, str, int]]]) -> list[str]:
+    """Replace the own (not inherited) entries of each SID in ``wanted``.
+
+    Windows reads a list from the top, so refusals come first, and inherited
+    entries last.
+    """
+
+    def field(entry: str, number: int) -> str:
+        return entry[1:-1].split(";")[number]
+
+    own = [item for item in entries if "ID" not in _pairs(field(item, 1))]
+    inherited = [item for item in entries if "ID" in _pairs(field(item, 1))]
+    own = [item for item in own if field(item, 5) not in wanted]
+    new = [f"({kind};{flags};{'FA' if mask == FULL else hex(mask)};;;{sid})" for sid, items in wanted.items() for kind, flags, mask in items]
+    denied = [item for item in [*new, *own] if field(item, 0).endswith("D")]
+    return [*denied, *[item for item in [*new, *own] if item not in denied], *inherited]
+
+
+def _pairs(flags: str) -> list[str]:
+    return [flags[index:index + 2] for index in range(0, len(flags), 2)]
+
+
+def _security_text(path: str, what: int) -> str:  # pragma: no cover - Windows only
+    it, descriptor, text = api(), c.c_void_p(), c.c_void_p()
+    status = it.a.GetNamedSecurityInfoW(path, 1, what, None, None, None, None, c.byref(descriptor))
+    if status:
+        raise WindowsBoxError(status, f"cannot read who may open {path} (error {status})")
+    try:
+        check(it.a.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, what, c.byref(text), None), f"reading the access list of {path}")
+        try:
+            return c.wstring_at(text)
+        finally:
+            it.k.LocalFree(text)
+    finally:
+        it.k.LocalFree(descriptor)
+
+
+def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], *, label: bool = False, below: bool = True) -> bool:  # pragma: no cover - Windows only
+    """Give ``path`` exactly these own entries for these SIDs, and with
+    ``label`` the box's integrity level.  ``below`` passes inheritable entries
+    on to everything in the folder, which Windows does once, file by file.
+    Returns whether anything had to change."""
+
+    it = api()
+    flags, entries = split_entries(_security_text(path, 4))
+    changed = edit_entries(entries, wanted)
+    mark = f"(ML;OICI;NW;;;S-1-16-{INTEGRITY_LEVEL})"
+    label = label and mark not in _security_text(path, 0x10)
+    if [item.lower() for item in changed] == [item.lower() for item in entries] and not label:
+        return False
+    if not below:
+        control = "".join(item for item in ("P", "AR", "AI") if item in flags or (item == "AR" and "AI" in flags))
+        descriptor, _ = it.descriptor(f"D:{control}{''.join(changed)}")
+        try:
+            check(it.a.SetFileSecurityW(path, 4, descriptor), f"changing who may open {path}")
+        finally:
+            it.k.LocalFree(descriptor)
+        return True
+    descriptor, _ = it.descriptor(f"D:{flags.replace('AR', '')}{''.join(changed)}" + (f"S:{mark}" if label else ""))
+    try:
+        present, defaulted, dacl, sacl = c.c_int(), c.c_int(), c.c_void_p(), c.c_void_p()
+        check(it.a.GetSecurityDescriptorDacl(descriptor, c.byref(present), c.byref(dacl), c.byref(defaulted)), "GetSecurityDescriptorDacl")
+        if label:
+            check(it.a.GetSecurityDescriptorSacl(descriptor, c.byref(present), c.byref(sacl), c.byref(defaulted)), "GetSecurityDescriptorSacl")
+        status = it.a.SetNamedSecurityInfoW(path, 1, 0x14 if label else 4, None, None, dacl, sacl if label else None)
+        if status:
+            raise WindowsBoxError(status, f"cannot change who may open {path} (error {status})")
+    finally:
+        it.k.LocalFree(descriptor)
+    return True
+
+
+# -- what setup leaves behind -----------------------------------------------------
+
+
+def state_path() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(base) / "AiNIR" / "box.json"
+
+
+def names_for(user_sid: str) -> dict[str, str]:
+    """Each person on the computer gets their own accounts, so the box of one
+    cannot open the workspaces of another."""
+
+    tag = hashlib.sha256(user_sid.encode()).hexdigest()[:6]
+    return {"offline": f"AinirBox-{tag}", "online": f"AinirNet-{tag}", "group": f"AinirBoxes-{tag}"}
+
+
+def load_state() -> dict[str, Any] | None:
+    try:
+        state = json.loads(state_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return state if isinstance(state, dict) and state.get("version") == SETUP_VERSION else None
+
+
+def identity(seed: str, *parts: str) -> str:
+    """A SID nobody has, standing for one folder or one run."""
+
+    digest = hashlib.sha256("\0".join([seed, *parts]).encode()).digest()
+    numbers = [int.from_bytes(digest[index:index + 4], "big") for index in (0, 4, 8)]
+    return "S-1-5-21-" + "-".join(str(number) for number in numbers) + "-" + str(100000 + int.from_bytes(digest[12:15], "big"))
+
+
+# -- one run ----------------------------------------------------------------------
+
+
+def system_folders() -> list[str]:
+    found = [os.environ.get(name) for name in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")]
+    return [os.path.realpath(item) for item in found if item]
+
+
+def _inside(path: str, folder: str) -> bool:
+    path, folder = os.path.normcase(path), os.path.normcase(folder)
+    return path == folder or path.startswith(folder.rstrip("\\/") + os.sep)
+
+
+class Access:  # pragma: no cover - Windows only
+    """Opens the folders of one run, and remembers the run's identities."""
+
+    def __init__(self, state: Mapping[str, Any]) -> None:
+        self.state = state
+        self.group = str(state["group_sid"])
+        self.common = identity(state["seed"], "every box")
+        self.identities = [self.common]
+
+    def folder(self, path: str, *, write: bool) -> None:
+        """A workspace: open to a run that has this folder's identity."""
+
+        key = os.path.normcase(path)
+        reader, writer = identity(self.state["seed"], "read", key), identity(self.state["seed"], "write", key)
+        set_access(path, {self.group: [("A", "OICI", MODIFY)], reader: [("A", "OICI", READ)], writer: [("A", "OICI", MODIFY)]}, label=True)
+        self.identities.append(writer if write else reader)
+        self._way_to(path)
+
+    def tools(self, path: str) -> None:
+        """A folder every box may read."""
+
+        if any(_inside(path, item) for item in system_folders()):
+            return
+        flags = "OICI" if os.path.isdir(path) else ""
+        set_access(path, {self.group: [("A", flags, READ)], self.common: [("A", flags, READ)]})
+        self._way_to(path)
+
+    def _way_to(self, path: str) -> None:
+        """Programs look at every folder on the way to a file.  They may see
+        that it is there, not what is in it."""
+
+        parent = os.path.dirname(path)
+        while parent != os.path.dirname(parent):
+            with contextlib.suppress(OSError):  # not ours to change: then Windows shows it, or it stays closed
+                if not self._has_own(parent):
+                    entry = [("A", "", PASS)]
+                    set_access(parent, {self.common: entry, **({} if self._allowed(parent) else {self.group: entry})}, below=False)
+            parent = os.path.dirname(parent)
+
+    def _has_own(self, path: str) -> bool:
+        _, entries = split_entries(_security_text(path, 4))
+        return any(item.endswith(f";{self.common})") for item in entries)
+
+    def keep(self, path: str) -> None:
+        """The box may read this, never change it."""
+
+        set_access(path, {self.group: [("D", "OICI" if os.path.isdir(path) else "", CHANGE), *self._allowed(path)]})
+
+    def pin(self, path: str) -> None:
+        """The box may change what is in this folder, not move the folder."""
+
+        set_access(path, {self.group: [("D", "", TAKE_AWAY), *self._allowed(path)]}, below=False)
+
+    def _allowed(self, path: str) -> list[tuple[str, str, int]]:
+        """Keep what the group was given here itself, for example because the
+        folder is a workspace too."""
+
+        _, entries = split_entries(_security_text(path, 4))
+        found = []
+        for item in entries:
+            kind, flags, mask, _, _, sid = item[1:-1].split(";")[:6]
+            if sid == self.group and kind == "A" and "ID" not in _pairs(flags):
+                found.append((kind, flags, FULL if mask == "FA" else int(mask, 16)))
+        return found
+
+
+class Process:  # pragma: no cover - Windows only
+    """A started run.  Everything in it ends when this is closed, or when the
+    gate itself ends, however it ends."""
+
+    def __init__(self, handle: Any, job: Any, folder: Path) -> None:
+        self._handle, self._job, self._folder = handle, job, folder
+
+    def wait(self, timeout: float | None = None) -> int:
+        it = api()
+        until = None if timeout is None else time.monotonic() + timeout
+        while it.k.WaitForSingleObject(self._handle, 200) == 0x102:  # short waits, so Ctrl+C works
+            if until is not None and time.monotonic() > until:
+                raise subprocess.TimeoutExpired("the box", timeout or 0)
+        code = c.c_uint32()
+        check(it.k.GetExitCodeProcess(self._handle, c.byref(code)), "GetExitCodeProcess")
+        try:
+            status = (self._folder / "status").read_text(encoding="utf-8")
+        except OSError:
+            status = ""
+        if status != "started":
+            raise WindowsBoxError(f"the box did not start: {status or f'exit code {code.value:#x}'}")
+        return int(code.value)
+
+    def kill(self) -> None:
+        api().k.TerminateJobObject(self._job, 1)
+
+    def close(self) -> None:
+        for item in (self._job, self._handle):
+            api().k.CloseHandle(item)
+
+
+def start(
+    argv: Sequence[str], *, access: Access, folder: str, cwd: str, environment: Mapping[str, str], network: bool = False,
+    stdin: Any = None, stdout: Any = None, stderr: Any = None,
+) -> Process:  # pragma: no cover - Windows only
+    """Run ``argv`` in the box.  ``folder`` is this run's own folder, which
+    the box account may read; ``folder/tmp`` is the command's."""
+
+    it, state, base = api(), access.state, Path(folder)
+    own = identity(state["seed"], "run", os.path.normcase(folder))
+    temp = base / "tmp"
+    temp.mkdir(exist_ok=True)
+    set_access(str(temp), {access.group: [("A", "OICI", MODIFY)], own: [("A", "OICI", MODIFY)]}, label=True)
+    access._way_to(str(temp))
+    status = base / "status"
+    status.write_text("", encoding="utf-8")
+    set_access(str(status), {access.group: [("A", "", MODIFY)]})
+    spec = {"argv": list(argv), "cwd": cwd, "environment": dict(environment), "identities": [*access.identities, own]}
+    (base / "run.json").write_text(json.dumps(spec), encoding="utf-8")
+    shutil.copyfile(windows_runner.__file__, base / "runner.py")
+    for name in ("run.json", "runner.py"):
+        set_access(str(base / name), {access.group: [("A", "", READ)]})
+    python = base_python()
+    try:
+        access.tools(os.path.dirname(python))
+    except OSError as exc:
+        raise WindowsBoxError(f"the box account may not use the Python in {os.path.dirname(python)}; run 'ainir shell box-setup' again") from exc
+    account = state["accounts"]["online" if network else "offline"]
+
+    startup, started = StartupInfo(), ProcessInformation()
+    startup.cb, startup.flags = c.sizeof(startup), 0x100
+    with _handles(stdin, stdout, stderr) as streams:
+        startup.stdin, startup.stdout, startup.stderr = streams
+        line = c.create_unicode_buffer(subprocess.list2cmdline([python, "-I", "-S", "-B", str(base / "runner.py"), folder]))
+        job = _job(it)
+        try:
+            # 0x4: do not run yet.  0x400: the environment is Unicode.
+            check(
+                it.a.CreateProcessWithLogonW(
+                    account["name"], ".", _unprotect(account["password"]), 1, python, line, 0x4 | 0x400 | 0x08000000,
+                    environment_block(dict(environment)), os.path.dirname(python), c.byref(startup), c.byref(started),
+                ),
+                "starting the box account",
+            )
+            try:
+                check(it.k.AssignProcessToJobObject(job, started.process), "AssignProcessToJobObject")
+                if it.k.ResumeThread(started.thread) == 0xFFFFFFFF:
+                    raise WindowsBoxError(c.get_last_error(), "ResumeThread failed")
+            except OSError:
+                it.k.TerminateProcess(started.process, 1)
+                it.k.CloseHandle(started.process)
+                raise
+            finally:
+                it.k.CloseHandle(started.thread)
+        except OSError:
+            it.k.CloseHandle(job)
+            raise
+    return Process(started.process, job, base)
+
+
+def base_python() -> str:
+    """The interpreter itself, not a virtual environment's launcher."""
+
+    return os.path.join(os.path.realpath(sys.base_prefix), "python.exe")
+
+
+def _job(it: Any) -> Any:  # pragma: no cover - Windows only
+    class Basic(c.Structure):
+        _fields_ = [
+            ("process_time", c.c_int64), ("job_time", c.c_int64), ("flags", c.c_uint32), ("minimum", c.c_size_t), ("maximum", c.c_size_t),
+            ("processes", c.c_uint32), ("affinity", c.c_size_t), ("priority", c.c_uint32), ("scheduling", c.c_uint32),
+        ]
+
+    class Extended(c.Structure):
+        _fields_ = [("basic", Basic), ("io", c.c_uint64 * 6), ("memory", c.c_size_t * 4)]
+
+    job = check(it.k.CreateJobObjectW(None, None), "CreateJobObject")
+    limits = Extended()
+    limits.basic.flags = 0x2000  # end everything when the job is closed
+    check(it.k.SetInformationJobObject(job, 9, c.byref(limits), c.sizeof(limits)), "SetInformationJobObject")
+    return job
+
+
+@contextlib.contextmanager
+def _handles(*streams: Any) -> Iterator[list[Any]]:  # pragma: no cover - Windows only
+    import msvcrt
+
+    it, opened, result = api(), [], []
+    try:
+        for number, stream in zip((-10, -11, -12), streams):
+            handle = None
+            if stream is None:
+                handle = it.k.GetStdHandle(number & 0xFFFFFFFF)
+                if handle in (None, 0, c.c_void_p(-1).value):
+                    stream = subprocess.DEVNULL
+            if stream == subprocess.DEVNULL:
+                nul = open(os.devnull, "r+b", buffering=0)
+                opened.append(nul)
+                stream = nul
+            if handle in (None, 0, c.c_void_p(-1).value):
+                handle = msvcrt.get_osfhandle(stream if isinstance(stream, int) else stream.fileno())
+            it.k.SetHandleInformation(handle, 1, 1)
+            result.append(handle)
+        yield result
+    finally:
+        for item in opened:
+            item.close()
+
+
+@contextlib.contextmanager
+def lock_file(path: Path, *, shared: bool) -> Iterator[bool]:  # pragma: no cover - Windows only
+    """The same as ``flock``: gone when its holder is, however that ends."""
+
+    import msvcrt
+
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        overlapped = (c.c_uint64 * 4)()
+        # 1: fail at once.  2: exclusive.
+        done = api().k.LockFileEx(msvcrt.get_osfhandle(fd), 0 if shared else 3, 0, 1, 0, c.byref(overlapped))
+        yield bool(done)
+    finally:
+        os.close(fd)
+
+
+# -- secrets ------------------------------------------------------------------------
+
+
+class _Blob(c.Structure):
+    _fields_ = [("size", c.c_uint32), ("data", c.c_void_p)]
+
+
+def _crypt(name: str, data: bytes, flags: int) -> bytes:  # pragma: no cover - Windows only
+    it = api()
+    buffer = c.create_string_buffer(data, len(data))
+    source, result = _Blob(len(data), c.cast(buffer, c.c_void_p)), _Blob()
+    check(getattr(it.crypt, name)(c.byref(source), None, None, None, None, flags | 1, c.byref(result)), name)
+    try:
+        return c.string_at(result.data, result.size)
+    finally:
+        it.k.LocalFree(result.data)
+
+
+def _protect(text: str, *, machine: bool = False) -> str:  # pragma: no cover - Windows only
+    return base64.b64encode(_crypt("CryptProtectData", text.encode(), 4 if machine else 0)).decode()
+
+
+def _unprotect(text: str) -> str:  # pragma: no cover - Windows only
+    return _crypt("CryptUnprotectData", base64.b64decode(text), 0).decode()
+
+
+# -- setup: the person's side ---------------------------------------------------------
+
+
+def make_request(tool_folders: Iterable[str]) -> Path:  # pragma: no cover - Windows only
+    """What the administrator's part should do, in a file only this person,
+    the system and administrators can read."""
+
+    from ..winacl import current_user_sid, make_private
+
+    folder = state_path().parent
+    folder.mkdir(parents=True, exist_ok=True)
+    make_private(folder)
+    passwords = {kind: _new_password() for kind in ("offline", "online")}
+    request = {
+        "version": SETUP_VERSION, "user_sid": current_user_sid(), "seed": secrets.token_hex(16), "tools": sorted(set(tool_folders)),
+        # The administrator may be another account, so this copy is readable
+        # for the computer; the file itself is private and goes away.
+        "passwords": {kind: _protect(value, machine=True) for kind, value in passwords.items()},
+        "own": {kind: _protect(value) for kind, value in passwords.items()},
+    }
+    path = folder / f"setup-{secrets.token_hex(8)}.json"
+    path.write_text(json.dumps(request), encoding="utf-8")
+    return path
+
+
+def finish_request(path: Path) -> dict[str, Any]:  # pragma: no cover - Windows only
+    """Keep what later runs need, once the administrator's part is done."""
+
+    from ..winacl import make_private
+
+    request = json.loads(path.read_text(encoding="utf-8"))
+    names = names_for(request["user_sid"])
+    sids = {kind: account_sid(name) for kind, name in names.items()}
+    missing = [names[kind] for kind, sid in sids.items() if sid is None]
+    if missing:
+        raise WindowsBoxError(f"the administrator's part did not finish: {', '.join(missing)} is missing")
+    state = {
+        "version": SETUP_VERSION, "seed": request["seed"], "group_sid": sids["group"],
+        "accounts": {kind: {"name": names[kind], "sid": sids[kind], "password": request["own"][kind]} for kind in ("offline", "online")},
+    }
+    target = state_path()
+    temporary = target.with_name(f".{target.name}.{os.getpid()}")
+    temporary.write_text(json.dumps(state), encoding="utf-8")
+    make_private(temporary)
+    os.replace(temporary, target)
+    path.unlink()
+    return state
+
+
+def is_administrator() -> bool:  # pragma: no cover - Windows only
+    return bool(c.WinDLL("shell32").IsUserAnAdmin())
+
+
+def run_as_administrator(arguments: Sequence[str]) -> int:  # pragma: no cover - Windows only
+    """Windows asks the person; returns the exit code."""
+
+    class Execute(c.Structure):
+        _fields_ = [
+            ("size", c.c_uint32), ("mask", c.c_uint32), ("window", c.c_void_p), ("verb", c.c_wchar_p), ("file", c.c_wchar_p), ("parameters", c.c_wchar_p),
+            ("folder", c.c_wchar_p), ("show", c.c_int), ("instance", c.c_void_p), ("list", c.c_void_p), ("class", c.c_wchar_p), ("key", c.c_void_p),
+            ("hotkey", c.c_uint32), ("icon", c.c_void_p), ("process", c.c_void_p),
+        ]
+
+    info = Execute()
+    info.size, info.mask, info.show = c.sizeof(info), 0x40, 1
+    info.verb, info.file, info.parameters = "runas", sys.executable, subprocess.list2cmdline(arguments)
+    shell = c.WinDLL("shell32", use_last_error=True)
+    if not shell.ShellExecuteExW(c.byref(info)):
+        code = c.get_last_error()
+        raise WindowsBoxError(code, "the administrator prompt was declined" if code == 1223 else f"the administrator prompt did not open (error {code})")
+    it = api()
+    it.k.WaitForSingleObject(info.process, 0xFFFFFFFF)
+    result = c.c_uint32()
+    it.k.GetExitCodeProcess(info.process, c.byref(result))
+    it.k.CloseHandle(info.process)
+    return int(result.value)
+
+
+def _new_password() -> str:
+    return "Aa1!" + secrets.token_urlsafe(32)
+
+
+def account_sid(name: str) -> str | None:  # pragma: no cover - Windows only
+    it = api()
+    size, domain, use = c.c_uint32(256), c.c_uint32(256), c.c_uint32()
+    sid, where = c.create_string_buffer(256), c.create_unicode_buffer(256)
+    if not it.a.LookupAccountNameW(None, f"{os.environ['COMPUTERNAME']}\\{name}", sid, c.byref(size), where, c.byref(domain), c.byref(use)):
+        return None
+    return it.sid_text(c.addressof(sid))
+
+
+# -- setup: the administrator's side ----------------------------------------------------
+
+
+def apply_request(path: Path, say: Any = print) -> None:  # pragma: no cover - Windows only
+    """Everything that needs an administrator.  Safe to run again."""
+
+    request = json.loads(path.read_text(encoding="utf-8"))
+    if request.get("version") != SETUP_VERSION or not re.fullmatch(r"S-1-[0-9-]+", str(request.get("user_sid"))):
+        raise WindowsBoxError("this setup request is from another version of AiNIR")
+    names = names_for(request["user_sid"])  # never taken from the file
+    say("making two local accounts that nobody can sign in with")
+    _local_group(names["group"])
+    for kind in ("offline", "online"):
+        _account(names[kind], _unprotect(request["passwords"][kind]), names["group"])
+    sids = {kind: account_sid(name) for kind, name in names.items()}
+    if None in sids.values():
+        raise WindowsBoxError("Windows did not make the accounts")
+    say(f"blocking the network for {names['offline']}")
+    block_network(str(sids["offline"]))
+    access = Access({"group_sid": sids["group"], "seed": request["seed"]})
+    for folder in request["tools"]:
+        if os.path.isdir(folder):
+            with contextlib.suppress(OSError):
+                access.tools(os.path.realpath(folder))
+    for root, system in fixed_drives():
+        if system not in ("NTFS", "ReFS"):
+            say(f"{root} is {system}, which has no access lists: the box can read what is there")
+            continue
+        say(f"hiding {root} from the box (Windows does this file by file, so it can take minutes)")
+        hide_drive(root, str(sids["group"]))
+
+
+def _account(name: str, password: str, group: str) -> None:  # pragma: no cover - Windows only
+    it = api()
+
+    class User(c.Structure):
+        _fields_ = [
+            ("name", c.c_wchar_p), ("password", c.c_wchar_p), ("age", c.c_uint32), ("privilege", c.c_uint32), ("home", c.c_wchar_p),
+            ("comment", c.c_wchar_p), ("flags", c.c_uint32), ("script", c.c_wchar_p),
+        ]
+
+    found = c.c_void_p()
+    if it.n.NetUserGetInfo(None, name, 1, c.byref(found)) == 0:
+        comment = User.from_address(found.value or 0).comment
+        it.n.NetApiBufferFree(found)
+        if comment != _COMMENT:
+            raise WindowsBoxError(f"there is already an account {name} that AiNIR did not make")
+        value = c.c_wchar_p(password)
+        status = it.n.NetUserSetInfo(None, name, 1003, c.byref(value), None)
+    else:
+        # A normal account whose password does not expire and cannot be changed by itself.
+        user = User(name, password, 0, 1, None, _COMMENT, 0x1 | 0x40 | 0x200 | 0x10000, None)
+        status = it.n.NetUserAdd(None, 1, c.byref(user), None)
+    if status:
+        raise WindowsBoxError(status, f"cannot make the account {name} (error {status})")
+    member = c.c_wchar_p(f"{os.environ['COMPUTERNAME']}\\{name}")
+    status = it.n.NetLocalGroupAddMembers(None, group, 3, c.byref(member), 1)
+    if status not in (0, 1378):  # already in it
+        raise WindowsBoxError(status, f"cannot add {name} to {group} (error {status})")
+    _refuse_logons(name)
+    import winreg
+
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, _HIDDEN_ACCOUNTS, 0, winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as key:
+        winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, 0)
+
+
+_HIDDEN_ACCOUNTS = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList"
+
+
+def _local_group(name: str) -> None:  # pragma: no cover - Windows only
+    class Group(c.Structure):
+        _fields_ = [("name", c.c_wchar_p), ("comment", c.c_wchar_p)]
+
+    status = api().n.NetLocalGroupAdd(None, 1, c.byref(Group(name, _COMMENT)), None)
+    if status not in (0, 1379, 2223):  # exists
+        raise WindowsBoxError(status, f"cannot make the group {name} (error {status})")
+
+
+def _refuse_logons(name: str) -> None:  # pragma: no cover - Windows only
+    """The account can only be started from this computer's desktop session:
+    not over the network, not as a service, not as a scheduled task."""
+
+    it = api()
+
+    class Text(c.Structure):
+        _fields_ = [("length", c.c_uint16), ("maximum", c.c_uint16), ("text", c.c_wchar_p)]
+
+    attributes = (c.c_uint64 * 6)()
+    policy = c.c_void_p()
+    status = it.a.LsaOpenPolicy(None, c.byref(attributes), 0x811, c.byref(policy))
+    if status:
+        raise WindowsBoxError(status, f"LsaOpenPolicy failed ({status:#x})")
+    try:
+        rights = ["SeDenyNetworkLogonRight", "SeDenyBatchLogonRight", "SeDenyServiceLogonRight", "SeDenyRemoteInteractiveLogonRight"]
+        texts = (Text * len(rights))(*[Text(len(item) * 2, len(item) * 2 + 2, item) for item in rights])
+        status = it.a.LsaAddAccountRights(policy, it.sid(str(account_sid(name))), texts, len(rights))
+        if status:
+            raise WindowsBoxError(status, f"LsaAddAccountRights failed ({status:#x})")
+    finally:
+        it.a.LsaClose(policy)
+
+
+def fixed_drives() -> list[tuple[str, str]]:  # pragma: no cover - Windows only
+    it, found = api(), []
+    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        root = f"{letter}:\\"
+        if it.k.GetDriveTypeW(root) != 3:
+            continue
+        system = c.create_unicode_buffer(64)
+        if it.k.GetVolumeInformationW(root, None, 0, None, None, None, system, 64):
+            found.append((root, system.value))
+    return found
+
+
+def hide_drive(root: str, group_sid: str) -> None:  # pragma: no cover - Windows only
+    """Folders made directly on a drive are open to every account unless they
+    say otherwise.  Refuse the group there.  Windows, Program Files and Users
+    have lists of their own and do not inherit this, and a workspace's own
+    entries come before inherited ones."""
+
+    icacls = os.path.join(os.environ["SystemRoot"], "System32", "icacls.exe")
+    _, entries = split_entries(_security_text(root, 4))
+    if any(item.startswith("(D;") and item.endswith(f";{group_sid})") for item in entries):
+        return
+    done = subprocess.run([icacls, root, "/deny", f"*{group_sid}:(OI)(CI)(IO)(F)", "/C", "/Q"], capture_output=True, text=True)
+    if done.returncode not in (0, 5):  # 5: some single files refused
+        raise WindowsBoxError(f"cannot hide {root}: {(done.stderr or done.stdout).strip()[-300:]}")
+
+
+def remove(user_sid: str, say: Any = print) -> None:  # pragma: no cover - Windows only
+    """Undo setup.  Entries in workspaces stay, naming an account that is gone."""
+
+    it, names = api(), names_for(user_sid)
+    offline, group = account_sid(names["offline"]), account_sid(names["group"])
+    if group:
+        icacls = os.path.join(os.environ["SystemRoot"], "System32", "icacls.exe")
+        for root, _ in fixed_drives():
+            say(f"showing {root} again")
+            subprocess.run([icacls, root, "/remove:d", f"*{group}", "/C", "/Q"], capture_output=True)
+    if offline:
+        unblock_network(offline)
+    profile = c.WinDLL("userenv", use_last_error=True)
+    import winreg
+
+    for kind in ("offline", "online"):
+        sid = account_sid(names[kind])
+        if sid:
+            profile.DeleteProfileW(c.c_wchar_p(sid), None, None)
+            it.n.NetUserDel(None, names[kind])
+        with contextlib.suppress(OSError), winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _HIDDEN_ACCOUNTS, 0, winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as key:
+            winreg.DeleteValue(key, names[kind])
+    if group:
+        it.n.NetLocalGroupDel(None, names["group"])
+
+
+# -- the network filter -------------------------------------------------------------------
+
+
+class _Guid(c.Structure):
+    _fields_ = [("bytes", c.c_ubyte * 16)]
+
+    @classmethod
+    def of(cls, value: uuid.UUID) -> "_Guid":
+        return cls.from_buffer_copy(value.bytes_le)
+
+
+class _Value(c.Structure):
+    _fields_ = [("type", c.c_uint32), ("value", c.c_void_p)]
+
+
+class _Condition(c.Structure):
+    _fields_ = [("field", c.c_uint32 * 4), ("match", c.c_uint32), ("value", _Value)]
+
+
+class _Display(c.Structure):
+    _fields_ = [("name", c.c_wchar_p), ("description", c.c_wchar_p)]
+
+
+class _Action(c.Structure):
+    _fields_ = [("type", c.c_uint32), ("key", _Guid)]
+
+
+class _Filter(c.Structure):
+    _fields_ = [
+        ("key", _Guid), ("display", _Display), ("flags", c.c_uint32), ("provider", c.c_void_p), ("data", _Blob), ("layer", _Guid), ("sublayer", _Guid),
+        ("weight", _Value), ("count", c.c_uint32), ("conditions", c.c_void_p), ("action", _Action), ("context", c.c_uint64 * 2), ("reserved", c.c_void_p),
+        ("id", c.c_uint64), ("effective", _Value),
+    ]
+
+
+class _Sublayer(c.Structure):
+    _fields_ = [("key", _Guid), ("display", _Display), ("flags", c.c_uint32), ("provider", c.c_void_p), ("data", _Blob), ("weight", c.c_uint16)]
+
+
+_PERMIT, _BLOCK = 0x1002, 0x1001
+
+
+@contextlib.contextmanager
+def _engine() -> Iterator[tuple[Any, Any]]:  # pragma: no cover - Windows only
+    f = c.WinDLL("fwpuclnt")
+    P, D = c.c_void_p, c.c_uint32
+    declare(f.FwpmEngineOpen0, D, c.c_wchar_p, D, P, P, c.POINTER(P))
+    for name, arguments in {
+        "EngineClose0": [P], "TransactionBegin0": [P, D], "TransactionCommit0": [P], "FilterAdd0": [P, P, P, P], "FilterDeleteByKey0": [P, P],
+        "SubLayerAdd0": [P, P, P], "SubLayerDeleteByKey0": [P, P],
+    }.items():
+        declare(getattr(f, "Fwpm" + name), D, *arguments)
+    engine = P()
+    _filter_check(f.FwpmEngineOpen0(None, 10, None, None, c.byref(engine)), "opening the filter engine")
+    try:
+        _filter_check(f.FwpmTransactionBegin0(engine, 0), "starting a change")
+        yield f, engine
+        _filter_check(f.FwpmTransactionCommit0(engine), "saving the change")
+    finally:
+        f.FwpmEngineClose0(engine)  # an unfinished change is dropped
+
+
+def _filter_check(status: int, what: str, *fine: int) -> None:  # pragma: no cover - Windows only
+    if status & 0xFFFFFFFF not in (0, *fine):
+        raise WindowsBoxError(status & 0xFFFFFFFF, f"{what} failed ({status & 0xFFFFFFFF:#x})")
+
+
+def everyone_but(account_sid_text: str) -> str:
+    """Who the filter lets through.  The refusal names the account itself,
+    which a process cannot remove from its token: giving it up makes it
+    "only for refusals", and this is one."""
+
+    groups = ("WD", "AU", "BU", "RC", "AC", "S-1-15-2-2")
+    return f"O:SYG:SYD:(D;;CC;;;{account_sid_text})" + "".join(f"(A;;CC;;;{item})" for item in groups)
+
+
+def block_network(sid: str) -> None:  # pragma: no cover - Windows only
+    unblock_network(sid)
+    descriptor, size = api().descriptor(everyone_but(sid))
+    blob = _Blob(size, descriptor.value)
+    with _engine() as (f, engine):
+        layer = _Sublayer()
+        layer.key, layer.display, layer.flags, layer.weight = _Guid.of(uuid.uuid5(_SPACE, sid)), _Display("AiNIR box", _COMMENT), 1, 0xFFF0
+        _filter_check(f.FwpmSubLayerAdd0(engine, c.byref(layer), None), "adding the filter")
+        for name, where in _CONNECT.items():
+            for action, weight in ((_PERMIT, 10), (_BLOCK, 1)):
+                condition = _Condition()
+                condition.field = (c.c_uint32 * 4).from_buffer_copy(uuid.UUID("af043a0a-b34d-4f86-979c-c90371af6e66").bytes_le)  # the user
+                condition.value = _Value(14, c.cast(c.pointer(blob), c.c_void_p))
+                item = _Filter()
+                item.key = _Guid.of(uuid.uuid5(_SPACE, f"{sid} {name} {action}"))
+                item.display = _Display("AiNIR box", "lets every other account through" if action == _PERMIT else "blocks the box account")
+                item.flags = 1  # stays after a restart
+                item.layer, item.sublayer, item.weight = _Guid.of(uuid.UUID(where)), layer.key, _Value(1, weight)
+                if action == _PERMIT:
+                    item.count, item.conditions = 1, c.cast(c.pointer(condition), c.c_void_p)
+                item.action.type = action
+                _filter_check(f.FwpmFilterAdd0(engine, c.byref(item), None, None), f"adding the filter for {name}")
+
+
+def unblock_network(sid: str) -> None:  # pragma: no cover - Windows only
+    gone = (0x80320003, 0x80320007)  # there was none
+    with _engine() as (f, engine):
+        for name in _CONNECT:
+            for action in (_PERMIT, _BLOCK):
+                _filter_check(f.FwpmFilterDeleteByKey0(engine, c.byref(_Guid.of(uuid.uuid5(_SPACE, f"{sid} {name} {action}")))), "removing the filter", *gone)
+        _filter_check(f.FwpmSubLayerDeleteByKey0(engine, c.byref(_Guid.of(uuid.uuid5(_SPACE, sid)))), "removing the filter", *gone)
+
+
+__all__ = [
+    "Access", "Process", "WindowsBoxError", "apply_request", "base_python", "edit_entries", "everyone_but", "finish_request", "identity", "is_administrator",
+    "load_state", "lock_file", "make_request", "names_for", "remove", "run_as_administrator", "set_access", "split_entries", "start", "state_path",
+]

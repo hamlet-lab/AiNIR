@@ -56,6 +56,7 @@ class _Assessment:
         self.cwd = str(request["cwd"])
         self.dialect = str(request["dialect"])
         self.can_rewrite = bool(request.get("can_rewrite", True))
+        self.powershell_box = bool(request.get("powershell_box"))
         self.policy = policy
         self.facts = facts
         self.prover = Prover(contracts, facts, policy, self.dialect)
@@ -157,10 +158,10 @@ class _Assessment:
             fact = self.facts.path(".", cwd)
             if fact["zone"] != "workspace" and not any(cwd == item["root"] or cwd.startswith(item["root"]) for item in skills):
                 return self._refuse("path.outside_workspace", f"it changes to {_clip(cwd)}, which the box does not show")
-        if self.dialect != "bash":
-            return self._refuse("box.unavailable", "there is no box for PowerShell commands, and the gate cannot prove this one")
         if not self.can_rewrite:
             return self._refuse("box.not_possible_here", "a command that runs while a skill loads cannot be moved into the box")
+        if self.dialect != "bash" and not self.powershell_box:
+            return self._refuse("box.unavailable", "there is no box for PowerShell commands, and the gate cannot prove this one")
         box = self.facts.box()
         if not box.get("backend"):
             return self._refuse("box.unavailable", f"it would have to run in the box, and there is none on this machine ({box.get('reason')})")

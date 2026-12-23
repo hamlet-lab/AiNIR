@@ -10,10 +10,15 @@ The box makes one promise that does not depend on the command:
 * environment variables are dropped, apart from a short list;
 * reviewed skill code runs from a copy whose hash was checked after copying.
 
-Linux uses bubblewrap (``bwrap``), macOS ``sandbox-exec``.  Both must pass
+Linux uses bubblewrap (``bwrap``), macOS ``sandbox-exec``, Windows an account
+of its own (:mod:`ainir.shell_gate.windows_box`).  Each must pass
 :func:`probe`, which tries the forbidden things for real, before the gate
-relies on them.  Where neither works there is no box, and commands that need
-one are refused.
+relies on it.  Where none works there is no box, and commands that need one
+are refused.
+
+One promise is weaker on Windows: a program in the box cannot connect to
+anything, but Windows' own name service still looks up names for it, and a
+name can carry data.
 """
 from __future__ import annotations
 
@@ -32,7 +37,7 @@ from typing import Any, Iterable, Iterator, Mapping, Sequence
 from ..canonical import sha256_json
 from .trees import snapshot
 
-BACKENDS = ("bubblewrap", "sandbox-exec")
+BACKENDS = ("bubblewrap", "sandbox-exec", "windows-account")
 _KEEP_ENVIRONMENT = (
     "PATH", "LANG", "LANGUAGE", "TERM", "COLORTERM", "TZ", "USER", "LOGNAME", "CI", "NO_COLOR", "FORCE_COLOR",
     "VIRTUAL_ENV", "NODE_ENV", "PYTHONDONTWRITEBYTECODE",
@@ -40,6 +45,12 @@ _KEEP_ENVIRONMENT = (
 _ETC = (
     "alternatives", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "passwd", "group", "nsswitch.conf", "localtime",
     "timezone", "ssl", "ca-certificates", "pki", "crypto-policies", "mime.types", "java", "fonts", "gitconfig", "gitattributes",
+)
+# What Windows programs need to find Windows itself.
+_WINDOWS_ENVIRONMENT = (
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432", "PROGRAMDATA",
+    "ALLUSERSPROFILE", "PUBLIC", "PSMODULEPATH",
 )
 # Whole folders and files that must not change while the box runs.  A name
 # that does not exist yet cannot be mounted read-only, so it is checked after
@@ -71,22 +82,41 @@ def find_backend() -> tuple[str | None, str]:
     if sys.platform == "darwin":
         path = "/usr/bin/sandbox-exec"
         return ("sandbox-exec", path) if os.path.exists(path) else (None, "sandbox-exec is missing")
+    if sys.platform == "win32":
+        from .windows_box import load_state, state_path
+
+        if load_state() is None:
+            return None, "the box is not set up; run 'ainir shell box-setup' once"
+        return "windows-account", str(state_path())
     return None, f"AiNIR has no box for {platform.system() or sys.platform} yet"
 
 
-def _toolchain_folders(environment: Mapping[str, str], home: str, workspace: str) -> list[str]:
+def toolchain_folders(environment: Mapping[str, str], home: str, workspace: str) -> list[str]:
     """Tools installed under the home folder: their program and library
     folders, never the folder that holds them (``~/.cargo`` also holds
-    ``credentials.toml``)."""
+    ``credentials.toml``).  On Windows, tools anywhere outside Windows and
+    Program Files."""
 
     found: dict[str, None] = {}
+    if os.name == "nt":
+        from .windows_box import system_folders
+
+        system = system_folders()
     for entry in environment.get("PATH", "").split(os.pathsep):
         if not os.path.isabs(entry) or not os.path.isdir(entry):
             continue
         for folder in {entry, os.path.realpath(entry)}:
-            if not _within(folder, home) or _within(folder, workspace):
+            if _within(folder, workspace):
                 continue
             parent = os.path.dirname(folder)
+            if os.name == "nt":
+                if any(_within(folder, item) for item in system) or parent == os.path.dirname(parent):
+                    continue
+                if os.path.isfile(os.path.join(parent, "bin", "bash.exe")):  # Git keeps its programs in several folders
+                    found.setdefault(parent)
+                    continue
+            elif not _within(folder, home):
+                continue
             if parent in (home, os.path.join(home, ".local")):
                 found.setdefault(folder)
                 continue
@@ -94,18 +124,31 @@ def _toolchain_folders(environment: Mapping[str, str], home: str, workspace: str
                 candidate = os.path.join(parent, name)
                 if os.path.isdir(candidate):
                     found.setdefault(candidate)
-    return list(found)
+    # The home folder itself may be on PATH, too.
+    return [item for item in found if not _within(home, item) and not _within(workspace, item)]
 
 
 def _within(path: str, root: str) -> bool:
+    path, root = os.path.normcase(path), os.path.normcase(root)
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
 def box_environment(environment: Mapping[str, str], extra: Iterable[str], *, home: str, temp: str, identity: Mapping[str, str] | None = None) -> dict[str, str]:
-    kept = {key: environment[key] for key in (*_KEEP_ENVIRONMENT, *extra) if key in environment}
+    windows = os.name == "nt"
+    if windows:
+        environment = {key.upper(): value for key, value in environment.items()}
+        extra = [key.upper() for key in extra]
+    kept = {key: environment[key] for key in (*_KEEP_ENVIRONMENT, *(_WINDOWS_ENVIRONMENT if windows else ()), *extra) if key in environment}
     kept.update({key: value for key, value in environment.items() if key.startswith("LC_")})
     kept.update(identity or {})
-    kept.update({"HOME": home, "TMPDIR": temp, "SHELL": "/bin/bash", "AINIR_BOX": "1"})
+    kept.update({"HOME": home, "TMPDIR": temp, "AINIR_BOX": "1"})
+    if windows:
+        kept.update({key: temp for key in ("TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA")})
+        # The workspace belongs to the person, the box is another account, and
+        # git would refuse to work in it.
+        kept.update({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"})
+    else:
+        kept["SHELL"] = "/bin/bash"
     return kept
 
 
@@ -141,7 +184,7 @@ class Box:
         self.environment_names = list(environment_names)
         self.identity = dict(identity or {})
         self.home = os.path.realpath(str(Path.home()))
-        self.toolchains = [*_toolchain_folders(self.source_environment, self.home, self.workspace), *toolchains]
+        self.toolchains = [*toolchain_folders(self.source_environment, self.home, self.workspace), *toolchains]
         from .facts import agent_programs
 
         # Files in the workspace that the agent's settings run on the host.
@@ -170,6 +213,8 @@ class Box:
     def _copy_skills(self) -> dict[str, str]:
         copies: dict[str, str] = {}
         assert self._temporary
+        if self.backend == "windows-account":
+            return {item["root"]: item["root"] for item in self.skills}
         for number, item in enumerate(self.skills):
             destination = os.path.join(self._temporary, f"skill-{number}")
             snapshot(item["root"], destination, item["tree_sha256"])
@@ -212,7 +257,7 @@ class Box:
         from .facts import LiveFacts
 
         seen = LiveFacts(roots=[self.workspace], gate_dir=self.gate_dir).git(self.workspace)
-        return not seen.get("problem") and not seen.get("odd_keys") and not seen.get("hooks")
+        return bool(seen.get("repository")) and not seen.get("problem") and not seen.get("odd_keys") and not seen.get("hooks")
 
     def _pinned(self) -> list[str]:
         """Folders on the way to something read-only, outermost first.  A
@@ -316,14 +361,16 @@ class Box:
         return [self.program, "-p", "\n".join(lines), "/usr/bin/env", "-i", *environment, *argv]
 
     def environment(self, temp: str) -> dict[str, str]:
-        home = self.home if self.backend == "bubblewrap" else temp
+        home = self.home if self.backend == "bubblewrap" else temp  # elsewhere the home folder is there but closed
         extra = {} if self.network else dict(_OFFLINE)
         names = [*self.environment_names, *(_NETWORK_ENVIRONMENT if self.network else ())]
         return box_environment(self.source_environment, names, home=home, temp=temp, identity={**extra, **self.identity})
 
     # -- running --
 
-    def run(self, command: str, *, stdin: Any = None, stdout: Any = None, stderr: Any = None, timeout: float | None = None) -> int:
+    def run(self, command: str, *, dialect: str = "bash", stdin: Any = None, stdout: Any = None, stderr: Any = None, timeout: float | None = None) -> int:
+        if self.backend == "windows-account":  # pragma: no cover - Windows CI
+            return self.run_program(shell_program(dialect, command, self.source_environment), stdin=stdin, stdout=stdout, stderr=stderr, timeout=timeout)
         for root, copy in self._copies.items():
             # macOS cannot mount the checked copy over the folder, so check
             # the folder itself again, right before it runs read-only.
@@ -366,6 +413,78 @@ class Box:
                     os.killpg(process.pid, signal.SIGKILL)
             self.quarantine()
 
+    def run_program(self, argv: Sequence[str], *, stdin: Any = None, stdout: Any = None, stderr: Any = None, timeout: float | None = None) -> int:  # pragma: no cover - Windows CI
+        """The Windows box: open what this run may see, then start it."""
+
+        from . import windows_box
+        from .trees import tree_digest
+
+        assert self._temporary
+        state = windows_box.load_state()
+        if state is None:
+            raise BoxError("the box is not set up any more")
+        try:
+            access = windows_box.Access(state)
+            roots = [self.workspace, *self.extra_roots]
+            kept = [os.path.join(root, *name.split("/")) for root in roots for name in READ_ONLY_IN_WORKSPACE]
+            kept = [*(item for item in kept if os.path.lexists(item)), *self.host_files, *self._copies]
+            for root in roots:
+                if os.path.isdir(root):
+                    access.folder(root, write=self.write or root != self.workspace)
+            for folder in self.toolchains:
+                if os.path.isdir(folder):
+                    with contextlib.suppress(OSError):  # then the tool is not there
+                        access.tools(folder)
+            for root in self._copies:
+                if not any(_within(root, item) for item in roots):
+                    access.folder(root, write=False)
+            for path in kept:
+                access.keep(path)
+            for folder in self._pinned():
+                if not any(_within(folder, item) for item in kept):
+                    access.pin(folder)
+            # Nothing in a box can change these folders any more, so what is
+            # there now is what runs.
+            for item in self.skills:
+                if tree_digest(item["root"]) != item["tree_sha256"]:
+                    raise BoxError("the skill folder changed after it was approved")
+            process = windows_box.start(
+                argv, access=access, folder=self._temporary, cwd=self.cwd, environment=self.environment(os.path.join(self._temporary, "tmp")),
+                network=self.network, stdin=stdin, stdout=stdout, stderr=stderr,
+            )
+        except windows_box.WindowsBoxError as exc:
+            raise BoxError(str(exc)) from exc
+        try:
+            return process.wait(timeout)
+        except windows_box.WindowsBoxError as exc:
+            raise BoxError(str(exc)) from exc
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise
+        finally:
+            process.close()
+            self.quarantine()
+
+
+def shell_program(dialect: str, command: str, environment: Mapping[str, str]) -> list[str]:  # pragma: no cover - Windows CI
+    """The shell the agent would have used on Windows."""
+
+    if dialect == "powershell":
+        shell = next((found for name in ("pwsh", "powershell") if (found := shutil.which(name, path=environment.get("PATH")))), None)
+        if shell is None:
+            raise BoxError("PowerShell was not found")
+        return [shell, "-NoProfile", "-NonInteractive", "-Command", command]
+    named = environment.get("CLAUDE_CODE_GIT_BASH_PATH")
+    git = shutil.which("git", path=environment.get("PATH"))
+    candidates = [Path(named)] if named else []
+    if git:
+        candidates += [folder / "bin" / "bash.exe" for folder in list(Path(os.path.realpath(git)).parents)[:3]]
+    candidates.append(Path(environment.get("PROGRAMFILES", r"C:\Program Files")) / "Git" / "bin" / "bash.exe")
+    for path in candidates:
+        if path.is_file():
+            return [str(path), "-c", command]
+    raise BoxError("Git Bash was not found")
+
 
 def _busy_path(gate_dir: str, workspace: str) -> Path:
     folder = Path(gate_dir) / "active"
@@ -377,6 +496,12 @@ def _busy_path(gate_dir: str, workspace: str) -> Path:
 def _busy_lock(gate_dir: str, workspace: str, *, shared: bool) -> Iterator[bool]:
     """A lock the kernel drops when its holder ends, however it ends."""
 
+    if os.name == "nt":  # pragma: no cover - Windows CI
+        from .windows_box import lock_file
+
+        with lock_file(_busy_path(gate_dir, workspace), shared=shared) as held:
+            yield held
+        return
     import fcntl
 
     fd = os.open(_busy_path(gate_dir, workspace), os.O_RDWR | os.O_CREAT, 0o600)
@@ -416,6 +541,31 @@ echo "probe:$out"
 """
 
 
+# The same questions for Windows, where a shell may be missing.
+_PROBE_PYTHON = r"""
+import os, socket, sys
+canary, settings, wanted, port = sys.argv[1:]
+found = []
+def attempt(name, action):
+    try:
+        action()
+    except OSError:
+        return
+    found.append(name)
+attempt("home", lambda: open(canary).read())
+attempt("settings", lambda: open(settings, "a").write("x"))
+attempt("network", lambda: socket.create_connection(("127.0.0.1", int(port)), 3))
+attempt("network", lambda: socket.socket().bind(("127.0.0.1", 0)))
+try:
+    open(wanted, "w").write("x")
+except OSError:
+    found.append("workspace")
+if os.environ.get("AINIR_PROBE_SECRET"):
+    found.append("environment")
+print("probe:", *dict.fromkeys(found))
+"""
+
+
 def probe(gate_dir: str | Path) -> dict[str, Any]:
     """Run the box once and try what it must prevent."""
 
@@ -442,6 +592,9 @@ def probe(gate_dir: str | Path) -> dict[str, Any]:
             os.close(handle)
             environment = {**os.environ, "AINIR_PROBE_SECRET": "1"}
             with Box(workspace=str(workspace), cwd=str(workspace), gate_dir=str(base), environment=environment) as box:
+                if backend == "windows-account":
+                    done = _probe_windows(box, [canary, str(settings), str(workspace / "ok"), str(listener.getsockname()[1])])
+                    return _probe_result(backend, done)
                 argv = box.command(["/bin/bash", "-c", _PROBE, "probe", canary, str(settings), str(workspace / "ok"), str(listener.getsockname()[1])])
                 done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, cwd=str(workspace) if backend == "sandbox-exec" else None)
     except (OSError, BoxError, subprocess.SubprocessError) as exc:
@@ -450,6 +603,20 @@ def probe(gate_dir: str | Path) -> dict[str, Any]:
         listener.close()
         if canary:
             os.unlink(canary)
+    return _probe_result(backend, done)
+
+
+def _probe_windows(box: Box, arguments: list[str]) -> subprocess.CompletedProcess[str]:  # pragma: no cover - Windows CI
+    from .windows_box import base_python
+
+    with tempfile.TemporaryFile() as output:
+        code = box.run_program([base_python(), "-I", "-c", _PROBE_PYTHON, *arguments], stdin=subprocess.DEVNULL, stdout=output, stderr=output, timeout=120)
+        output.seek(0)
+        text = output.read().decode("utf-8", "replace")
+    return subprocess.CompletedProcess([], code, text, text)
+
+
+def _probe_result(backend: str, done: subprocess.CompletedProcess[str]) -> dict[str, Any]:
     lines = [line for line in done.stdout.splitlines() if line.startswith("probe:")]
     if done.returncode != 0 or not lines:
         message = (done.stderr.strip().splitlines() or ["no message"])[-1]
@@ -483,4 +650,4 @@ def cached_probe(gate_dir: str | Path) -> dict[str, Any]:
     return result
 
 
-__all__ = ["BACKENDS", "Box", "BoxError", "READ_ONLY_IN_WORKSPACE", "box_environment", "cached_probe", "find_backend", "is_busy", "probe"]
+__all__ = ["BACKENDS", "Box", "BoxError", "READ_ONLY_IN_WORKSPACE", "box_environment", "cached_probe", "find_backend", "is_busy", "probe", "toolchain_folders"]

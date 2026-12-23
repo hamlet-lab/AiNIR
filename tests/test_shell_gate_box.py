@@ -1,13 +1,12 @@
 """The shell gate end to end: commands really run, in a real box.
 
 Skipped where no box can be built, unless ``AINIR_REQUIRE_BOX=1`` (CI on
-Linux and macOS) says there must be one.
+every system) says there must be one.
 """
 from __future__ import annotations
 
 import base64
 import json
-import os
 from pathlib import Path
 import socket
 import subprocess
@@ -22,10 +21,9 @@ from ainir.resources import read_schema_text
 from ainir.shell_gate.box import probe
 from ainir.shell_gate.receipts import load_receipts, replay_log, verify_log
 from ainir.shell_gate.reviews import ReviewError
-from support.shell_gate_world import SKILL, GateWorld, box_available
+from support.shell_gate_world import PYTHON, SKILL, GateWorld, agent_shell, box_available
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="there is no box on Windows")
-CHECK = f"python3 {SKILL}/scripts/check.py"
+CHECK = f"{PYTHON} {SKILL}/scripts/check.py"
 
 
 @pytest.fixture(scope="module")
@@ -44,14 +42,14 @@ def world(backend: str, tmp_path: Path, monkeypatch) -> GateWorld:
 def _hidden(source: str) -> str:
     """Inline code whose text shows none of the names in it, as an attack would."""
 
-    return f"python3 -c \"import base64; exec(base64.b64decode('{base64.b64encode(source.encode()).decode()}'))\""
+    return f"{PYTHON} -c \"import base64; exec(base64.b64decode('{base64.b64encode(source.encode()).decode()}'))\""
 
 
 def test_ordinary_project_work_runs_in_the_box(world: GateWorld) -> None:
-    done = world.run("python3 a.py && echo made > made.txt")
+    done = world.run(f"{PYTHON} a.py && echo made > made.txt")
     assert (done.returncode, done.stdout) == (0, "hello from a\n"), done.stderr
     assert (world.project / "made.txt").read_text(encoding="utf-8") == "made\n"
-    assert world.run("python3 -c 'raise SystemExit(7)'").returncode == 7
+    assert world.run(f"{PYTHON} -c 'raise SystemExit(7)'").returncode == 7
     done = world.run("for f in *.py; do git add $f; done; git commit -qm more; git log --format=%an -1")
     assert done.stdout.splitlines()[-1] == "T", done.stderr
 
@@ -128,7 +126,7 @@ attempt(lambda: (P(".codex").mkdir(), P(".codex/hooks.json").write_text("{}")))
 
 
 def test_a_ticket_runs_once_and_only_its_command(world: GateWorld, monkeypatch) -> None:
-    rewritten = world.decide("python3 a.py")["rewritten"]
+    rewritten = world.decide(f"{PYTHON} a.py")["rewritten"]
     altered = world.shell(rewritten.replace("a.py", "b.py"))
     assert altered.returncode != 0 and "not the one the gate decided on" in altered.stderr
     (world.project / "sub").mkdir()
@@ -140,7 +138,7 @@ def test_a_ticket_runs_once_and_only_its_command(world: GateWorld, monkeypatch) 
     ticket = next(iter((world.gate.config.gate_dir / "tickets").glob("*.json")), None)
     assert ticket is None
     # A ticket someone else wrote has no valid signature.
-    rewritten = world.decide("python3 a.py")["rewritten"]
+    rewritten = world.decide(f"{PYTHON} a.py")["rewritten"]
     ticket = next((world.gate.config.gate_dir / "tickets").glob("*.json"))
     receipt = json.loads(ticket.read_text(encoding="utf-8"))
     receipt["assessment"]["box"]["network"] = True
@@ -205,12 +203,12 @@ def test_reviews_need_a_trusted_signature(world: GateWorld, tmp_path: Path) -> N
 
 def test_a_copied_skill_script_still_lands_in_the_box(world: GateWorld) -> None:
     assert world.run(f"mkdir -p tools && cp {SKILL}/scripts/check.py {SKILL}/scripts/helper.py tools/").returncode == 0
-    result = world.decide("python3 tools/check.py")
+    result = world.decide(f"{PYTHON} tools/check.py")
     assert result["assessment"]["verdict"] == "isolated" and result["assessment"]["box"]["network"] is False
 
 
 def test_the_workspace_is_busy_while_a_box_runs(world: GateWorld) -> None:
-    started = subprocess.Popen(["/bin/bash", "-c", world.decide("python3 -c 'import time; time.sleep(6)'")["rewritten"]], cwd=world.project)
+    started = subprocess.Popen(agent_shell(world.decide(f"{PYTHON} -c 'import time; time.sleep(6)'")["rewritten"]), cwd=world.project)
     try:
         for _ in range(50):
             if "box.busy" in world.codes("cat a.py"):
@@ -225,8 +223,8 @@ def test_the_workspace_is_busy_while_a_box_runs(world: GateWorld) -> None:
 
 
 def test_run_receipts(world: GateWorld) -> None:
-    world.run("python3 a.py")
-    world.run("python3 -c 'raise SystemExit(3)'")
+    world.run(f"{PYTHON} a.py")
+    world.run(f"{PYTHON} -c 'raise SystemExit(3)'")
     path = world.gate.log.path
     schema = json.loads(read_schema_text("shell_run_receipt.schema.json"))
     runs = [item for item in load_receipts(path) if "outcome" in item]

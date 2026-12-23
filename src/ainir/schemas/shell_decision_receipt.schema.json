@@ -119,6 +119,9 @@
             "powershell"
           ]
         },
+        "powershell_box": {
+          "type": "boolean"
+        },
         "can_rewrite": {
           "type": "boolean"
         },
@@ -274,7 +277,8 @@
                 "backend": {
                   "enum": [
                     "bubblewrap",
-                    "sandbox-exec"
+                    "sandbox-exec",
+                    "windows-account"
                   ]
                 },
                 "network": {

@@ -80,7 +80,7 @@ class World:
             encoding="utf-8",
         )
         write_skill(self.project, port=port, python=self.python)
-        keep = {key: os.environ[key] for key in ("SystemRoot", "COMSPEC", "PATHEXT", "TEMP", "TMP", "LANG", "LC_ALL") if key in os.environ}
+        keep = {key: os.environ[key] for key in ("SystemRoot", "COMSPEC", "PATHEXT", "TEMP", "TMP", "LANG", "LC_ALL", "LOCALAPPDATA", "ProgramFiles", "ProgramData", "SystemDrive") if key in os.environ}
         self.environment = {**keep, "PATH": search, "HOME": str(self.home), "USERPROFILE": str(self.home), "PYTHONDONTWRITEBYTECODE": "1", "CLAUDE_PROJECT_DIR": str(self.project)}
         self.git = shutil.which("git", path=search) is not None
         if self.git:
@@ -303,7 +303,7 @@ def _with_gate(root: Path, collector: _Collector, out: Out) -> tuple[bool, dict[
     gate = _open_gate(world)
     from ..shell_gate.box import cached_probe
 
-    box = None if WINDOWS else cached_probe(gate.config.gate_dir)["backend"]
+    box = cached_probe(gate.config.gate_dir)["backend"]
     boxed = "isolated" if box else "refused"
     expected: list[tuple[str, str]] = []
     direct = f"{world.python} {ENTRY} --json"

@@ -10,13 +10,14 @@ from typing import Any
 
 from ainir.mcp_approvals import approver_key_paths, generate_approver_key, load_approver_key
 from ainir.mcp_proxy_config import add_trusted_signer
-from ainir.shell_gate.box import probe
+from ainir.shell_gate.box import probe, shell_program
 from ainir.shell_gate.gate import Gate
 from ainir.shell_gate.policy import build_gate_config, build_policy, load_gate_config, sign_gate_config, write_gate_config
 from ainir.signing import load_or_create_signing_key
 
 PASSPHRASE = b"correct horse battery"
 SKILL = ".agents/skills/cfg"
+PYTHON = "python" if os.name == "nt" else "python3"
 
 
 def box_available(folder: Path) -> str | None:
@@ -26,6 +27,10 @@ def box_available(folder: Path) -> str | None:
     if result["backend"] is None and os.environ.get("AINIR_REQUIRE_BOX") == "1":
         raise RuntimeError(f"this run requires a box: {result['reason']}")
     return result["backend"]
+
+
+def agent_shell(command: str) -> list[str]:
+    return shell_program("bash", command, os.environ) if os.name == "nt" else ["/bin/bash", "-c", command]
 
 
 class GateWorld:
@@ -102,7 +107,7 @@ class GateWorld:
         return self.shell(result["rewritten"] or command)
 
     def shell(self, command: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["/bin/bash", "-c", command], cwd=self.project, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        return subprocess.run(agent_shell(command), cwd=self.project, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
 
     def approve(self, **options: Any) -> dict[str, Any]:
         waiting = [item for item in self.gate.reviews.list() if not item["approved"]]
