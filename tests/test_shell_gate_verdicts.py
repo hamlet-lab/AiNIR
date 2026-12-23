@@ -223,12 +223,16 @@ def test_a_command_that_cannot_be_rewritten_is_refused(world: GateWorld) -> None
 # -- PowerShell -------------------------------------------------------------------
 
 
-def test_powershell(world: GateWorld) -> None:
+def test_powershell(world: GateWorld, monkeypatch) -> None:
     for command in ("Get-ChildItem", "get-content a.py", "Get-Content a.py | Select-Object -First 3", "git status", "cd .agents"):
         assert world.verdict(command, dialect="powershell") == "passed", command
-    for command in ("Remove-Item '.claude/settings*'", "Get-Content 'a.py:stream'", "Get-Content Env:PATH", "Get-Content HKLM:x", "python a.py", "Copy-Item -Recurse a b"):
-        found = world.decide(command, dialect="powershell")["assessment"]
-        assert found["verdict"] == "refused" and "box.unavailable" in {item["code"] for item in found["reasons"]}, command
+    unproven = ("Remove-Item '.claude/settings*'", "Get-Content 'a.py:stream'", "Get-Content Env:PATH", "Get-Content HKLM:x", "python a.py", "Copy-Item -Recurse a b")
+    for command in unproven:  # only the box for Windows takes PowerShell
+        assert world.verdict(command, dialect="powershell") == ("isolated" if os.name == "nt" else "refused"), command
+    with monkeypatch.context() as patch:
+        patch.setattr("ainir.shell_gate.gate.cached_probe", lambda _: {"backend": None, "reason": "none here"})
+        for command in unproven:
+            assert "box.unavailable" in world.codes(command, dialect="powershell"), command
     assert "path.outside_workspace" in world.codes("Get-Content ../.ssh/id_rsa", dialect="powershell")
     assert "gate.agent_settings" in world.codes("Remove-Item -Recurse .git", dialect="powershell")
     assert "gate.own_files" in world.codes("Get-Content ../.ainir/shell/gate.json", dialect="powershell")
