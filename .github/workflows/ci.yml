@@ -113,7 +113,7 @@ jobs:
           python -m pip install -c requirements.lock.txt -e ".[dev]"
       - name: Run version, resource, registry, and Trust Gate compatibility checks
         run: |
-          python -m pytest -q -p no:cacheprovider -m "not distribution" tests/test_release_identity_and_resources.py tests/test_safety_registry.py tests/test_trust_gate.py tests/test_registry_evolution_and_replay.py tests/test_offline_evidence_providers.py tests/test_mcp_tool_call_profile.py tests/test_openai_host_adapter_and_mcp_authoring.py
+          python -m pytest -q -p no:cacheprovider -m "not distribution" tests/test_release_identity_and_resources.py tests/test_safety_registry.py tests/test_trust_gate.py tests/test_registry_evolution_and_replay.py tests/test_offline_evidence_providers.py tests/test_mcp_tool_call_profile.py tests/test_openai_host_adapter_and_mcp_authoring.py tests/test_shell_gate_parse.py tests/test_shell_gate_verdicts.py
           python -m ainir --help
           python -m ainir profile validate ainir.public-demo.v1
           python -m ainir mcp profile
