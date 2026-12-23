@@ -1,0 +1,24 @@
+name: windows-box-exploration
+on:
+  push:
+    branches: [claude/shell-gate-windows]
+permissions:
+  contents: read
+jobs:
+  explore:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: requirements.lock.txt
+      - run: python -m pip install -q -c requirements.lock.txt -e .
+      - run: python scripts/explore_windows_box.py
