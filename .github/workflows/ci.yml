@@ -2,6 +2,7 @@ name: public-demo-ci
 
 on:
   push:
+    branches-ignore: [claude/shell-gate-windows]  # temporary, while exploring
   pull_request:
 
 permissions:
