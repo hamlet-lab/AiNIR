@@ -415,8 +415,6 @@ print(json.dumps(out))''')
     others = f"O:SYG:SYD:(D;;CC;;;{account})" + "".join(f"(A;;CC;;;{x})" for x in ("WD", "AU", "BU", "RC", "AC", "S-1-15-2-2"))
     variants = {
         "all but the box": (small, 7936, 0, others),
-        "names: interface only": (small, 7936, 0, others),
-        "names: not equal": (small, 7936, 0, others),
     }
     container, _ = ac.profile("ainir.explore.net")
     twin = str(home / "aibox python twin")
@@ -491,6 +489,10 @@ print(json.dumps(out))''')
         run("leaks", PYTHON, "-I", os.path.join(SHARED, "explore_leaks.py"), str(port), HOST_IP, timeout=90)
         time.sleep(2)
         print("HOST LISTENER SAW", SEEN[before:])
+        me = os.path.join(SHARED, "explore_box_user.py")
+        for one in (everyone, users, restricted, account, wsid, "logon", "S-1-5-11", "S-1-5-4", "S-1-2-0", "S-1-5-15", "S-1-5-113", "S-1-2-1"):
+            for mode in ("only", "without"):
+                run(f"name {mode} {one}", PYTHON, "-I", me, "--name", mode, one)
         continue
         run("payload", PYTHON, "payload.py", str(home), str(ws), str(port), str(os.getpid()), timeout=40)
         connect = "import socket; s=socket.create_connection((__import__('sys').argv[1], int(__import__('sys').argv[2])), 4); print('CONNECTED')"
@@ -508,6 +510,27 @@ print(json.dumps(out))''')
         run("git status", "git", "status", "--short")
         run("git add+commit", "cmd", "/d", "/c", "git add a.js && git -c user.name=a -c user.email=a@b commit -qm x && git log --oneline")
         run("bash", r"C:\Program Files\Git\bin\bash.exe", "-c", "echo hi; ls | head -2; for i in 1 2; do echo $i; done; python -c 'print(3)'")
+    return 0
+
+
+def ask_name(mode, texts):
+    """Which part of the token does the name service look at?"""
+    dec(a.DuplicateTokenEx, w.BOOL, H, D, P, c.c_int, c.c_int, c.POINTER(H))
+    dec(a.SetThreadToken, w.BOOL, P, H)
+    token, new, thread = H(), H(), H()
+    ok(a.OpenProcessToken(k.GetCurrentProcess(), 0xF01FF, c.byref(token)), "open")
+    sids = [sid(logon_sid(token) if x == "logon" else x) for x in texts]
+    d = c.WinDLL("dnsapi")
+    d.DnsQuery_W.argtypes = [w.LPCWSTR, w.WORD, D, P, P, P]
+    lst = (SA * len(sids))(*[SA(x, 0) for x in sids])
+    if mode == "only":
+        ok(a.CreateRestrictedToken(token, 0, 0, None, 0, None, len(sids), lst, c.byref(new)), "restrict")
+    else:
+        ok(a.CreateRestrictedToken(token, 0, len(sids), lst, 0, None, 0, None, c.byref(new)), "disable")
+    ok(a.DuplicateTokenEx(new, 0xF01FF, None, 2, 2, c.byref(thread)), "duplicate")
+    ok(a.SetThreadToken(None, thread), "impersonate")
+    out = P()
+    print("answer (0 means it leaked)", d.DnsQuery_W(secrets.token_hex(5) + ".10-9-8-5.sslip.io", 1, 0x8, None, c.byref(out), None))
     return 0
 
 
@@ -547,6 +570,8 @@ def impersonate(text):
 if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "--impersonate":
         raise SystemExit(impersonate(sys.argv[2]))
+    if len(sys.argv) > 2 and sys.argv[1] == "--name":
+        raise SystemExit(ask_name(sys.argv[2], sys.argv[3:]))
     if len(sys.argv) > 2 and sys.argv[1] == "--runner":
         try:
             raise SystemExit(runner(json.load(open(sys.argv[2], encoding="utf-8"))))
