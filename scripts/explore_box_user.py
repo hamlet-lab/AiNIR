@@ -221,40 +221,73 @@ LAYERS = {
 
 
 MADE = []
+ENGINE = None
 
 
-def block_network(sddl, layers, match=0):
+class SESSION(c.Structure):
+    _fields_ = [("key", GUID), ("display", DISPLAY), ("flags", D), ("wait", D), ("pid", D), ("sid", P), ("user", w.LPWSTR), ("kernel", w.BOOL)]
+
+
+class SUBLAYER(c.Structure):
+    _fields_ = [("key", GUID), ("display", DISPLAY), ("flags", D), ("provider", P), ("data", BLOB), ("weight", c.c_uint16)]
+
+
+def open_engine():
+    """Filters of a dynamic session end with it, whatever happens here."""
+    global ENGINE
     f = c.WinDLL("fwpuclnt")
     dec(f.FwpmEngineOpen0, D, S, D, P, P, c.POINTER(H))
+    dec(f.FwpmEngineClose0, D, H)
     dec(f.FwpmFilterAdd0, D, H, P, P, c.POINTER(c.c_uint64))
+    dec(f.FwpmSubLayerAdd0, D, H, P, P)
+    if ENGINE:
+        f.FwpmEngineClose0(ENGINE)
+    session = SESSION()
+    session.flags = 1
+    session.display = DISPLAY("AiNIR box test", None)
     engine = H()
-    r = f.FwpmEngineOpen0(None, 10, None, None, c.byref(engine))
-    print("engine", hex(r), sddl)
-    dec(f.FwpmFilterDeleteById0, D, H, c.c_uint64)
-    while MADE:
-        f.FwpmFilterDeleteById0(engine, MADE.pop())
+    print("open", hex(f.FwpmEngineOpen0(None, 10, None, c.byref(session), c.byref(engine))), flush=True)
+    ENGINE = engine
+    import threading
+
+    timer = threading.Timer(100, lambda: f.FwpmEngineClose0(engine))
+    timer.daemon = True
+    timer.start()
+    return f, engine
+
+
+def block_network(sddl, layers):
+    f, engine = open_engine()
+    import uuid
+
+    key = guid(str(uuid.uuid4()))
+    sub = SUBLAYER()
+    sub.key, sub.display, sub.weight = key, DISPLAY("AiNIR box test", None), 0xFFF0
+    print("sublayer", hex(f.FwpmSubLayerAdd0(engine, c.byref(sub), None)))
     sd, n = P(), D()
     ok(a.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, c.byref(sd), c.byref(n)), "sddl")
     blob = BLOB(n.value, sd)
     for name in layers:
-        cond = COND(guid("af043a0a-b34d-4f86-979c-c90371af6e66"), match, VALUE(14, c.cast(c.pointer(blob), P)))
-        item = FILTER()
-        item.display = DISPLAY("AiNIR box test", None)
-        item.flags = 0
-        item.layer = guid(LAYERS[name])
-        item.count, item.conditions = 1, c.cast(c.pointer(cond), P)
-        item.action.type = 0x1001
-        ident = c.c_uint64()
-        print("filter", name, hex(f.FwpmFilterAdd0(engine, c.byref(item), None, c.byref(ident))), ident.value)
-        MADE.append(ident.value)
+        if name.startswith("names"):
+            continue
+        for action, weight in ((0x1002, 10), (0x1001, 1)):
+            cond = COND(guid("af043a0a-b34d-4f86-979c-c90371af6e66"), 0, VALUE(14, c.cast(c.pointer(blob), P)))
+            item = FILTER()
+            item.display = DISPLAY("AiNIR box test", None)
+            item.layer, item.sublayer = guid(LAYERS[name]), key
+            item.weight = VALUE(1, weight)
+            if action == 0x1002:
+                item.count, item.conditions = 1, c.cast(c.pointer(cond), P)
+            item.action.type = action
+            ident = c.c_uint64()
+            print("filter", name, hex(action), hex(f.FwpmFilterAdd0(engine, c.byref(item), None, c.byref(ident))), flush=True)
 
 
 def block_names(sddl, count, match):
     import uuid
 
     f = c.WinDLL("fwpuclnt")
-    engine = H()
-    f.FwpmEngineOpen0(None, 10, None, None, c.byref(engine))
+    engine = ENGINE
     sd, n = P(), D()
     ok(a.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, c.byref(sd), c.byref(n)), "sddl")
     blob = BLOB(n.value, sd)
@@ -367,7 +400,6 @@ print(json.dumps(out))''')
         "all but the box": (small, 7936, 0, others),
         "own window station": (small, 7936, 0, others),
         "names: interface only": (small, 7936, 0, others),
-        "names: not equal": (small, 7936, 0, others),
     }
     container, _ = ac.profile("ainir.explore.net")
     ac.set_access(sys.base_prefix, container, allow=ac.READ)
@@ -375,8 +407,11 @@ print(json.dumps(out))''')
     def neighbours():
         """Others on this computer must stay online."""
         done = []
-        socket.create_connection(("1.1.1.1", 443), 5).close()
-        done.append("host")
+        try:
+            socket.create_connection(("1.1.1.1", 443), 5).close()
+            done.append("host")
+        except OSError as exc:
+            done.append(f"HOST {exc}")
         with tempfile.TemporaryFile() as out, open(os.devnull, "rb") as nul:
             process = ac.start([PYTHON, "-c", "import socket; socket.create_connection(('1.1.1.1', 443), 5); print('CONTAINER ONLINE')"], sid=container, cwd=sys.base_prefix, environment={**env, "TEMP": sys.base_prefix}, capabilities=[ac.INTERNET_CLIENT], stdin=nul.fileno(), stdout=out.fileno(), stderr=out.fileno())
             process.wait(20)
@@ -387,14 +422,14 @@ print(json.dumps(out))''')
             done.append("dns " + socket.gethostbyname("example.org"))
         except OSError as exc:
             done.append(f"dns {exc}")
-        done.append("service " + subprocess.run(["powershell", "-NoProfile", "-Command", "(Invoke-WebRequest -UseBasicParsing https://example.com).StatusCode"], capture_output=True, text=True).stdout.strip())
+        done.append("service " + subprocess.run(["powershell", "-NoProfile", "-Command", "(Invoke-WebRequest -TimeoutSec 8 -UseBasicParsing https://example.com).StatusCode"], capture_output=True, text=True).stdout.strip())
         return done
     print("neighbours before", neighbours())
     for title, (restrict, level, traverse, sddl) in variants.items():
         print("=" * 20, title)
         if sddl:
             try:
-                block_network(sddl, LAYERS, 11)
+                block_network(sddl, LAYERS)
             except OSError as exc:
                 print("FILTER", exc)
         station = title != "all but the box"
@@ -408,7 +443,7 @@ print(json.dumps(out))''')
             print(subprocess.run(["icacls", "C:\\", "/deny", f"*{user_sid}:(OI)(CI)(IO)(F)"], capture_output=True, text=True).stdout[-200:], "root deny", round(time.time() - begun, 1))
         reset()
 
-        def run(label, *argv, extra_env=None, timeout=60):
+        def run(label, *argv, extra_env=None, timeout=15):
             program = shutil.which(argv[0]) or argv[0]
             if program.lower().endswith((".cmd", ".bat")):
                 argv = (os.environ["COMSPEC"], "/d", "/c", *argv)
@@ -431,7 +466,7 @@ print(json.dumps(out))''')
             else:
                 print(f"[{label}] rc={hex(code)} {time.time() - begun:.1f}s " + " / ".join(x for x in text.splitlines() if x.strip())[-500:])
 
-        run("payload", PYTHON, "payload.py", str(home), str(ws), str(port), str(os.getpid()), timeout=150)
+        run("payload", PYTHON, "payload.py", str(home), str(ws), str(port), str(os.getpid()), timeout=40)
         connect = "import socket; s=socket.create_connection((__import__('sys').argv[1], int(__import__('sys').argv[2])), 4); print('CONNECTED')"
         for label, sids in (("all but user", [x for x in restrict if x != account]), ("everyone", [everyone, users])):
             inner = {"argv": [PYTHON, "-c", connect, "1.1.1.1", "443"], "restrict": sids, "level": 0, "traverse": 0, "own": [wsid, account], "env": env, "cwd": str(ws), "timeout": 20}
@@ -440,7 +475,6 @@ print(json.dumps(out))''')
         for one in (everyone, users, restricted, account, wsid, "disable", "disable all"):
             run("impersonate " + one, PYTHON, "-I", os.path.join(SHARED, "explore_box_user.py"), "--impersonate", one)
         run("host still online?", PYTHON, "-c", "print(1)")
-        print("host connects:", socket.create_connection(("1.1.1.1", 443), 5) is not None)
         run("powershell", "powershell", "-NoProfile", "-Command", "Get-ChildItem | Select-Object -First 2 -ExpandProperty Name; $PSVersionTable.PSVersion.ToString()")
         run("node file", "node", "a.js")
         run("node child", "node", "-e", "console.log(require('child_process').execSync('echo c').toString())")
