@@ -8,7 +8,7 @@ Nothing yet.
 
 ## 1.0.0rc5
 
-Fifth public release candidate. It fixes a hole in the shell gate's box. **If you use `ainir shell` from 1.0.0rc4, upgrade.** A workspace whose `.claude` is a normal folder was not affected.
+Fifth public release candidate. It fixes a hole in the shell gate's box for workspaces where `.claude` or another protected settings path is a symbolic link. **If you use `ainir shell` from 1.0.0rc4, upgrade.** Workspaces without symbolic links at those paths were not affected.
 
 ### Fixed
 
