@@ -26,12 +26,10 @@ jobs:
       - if: matrix.who == 'administrator'
         run: python -u -m ainir shell box-setup
       - if: matrix.who == 'administrator'
-        run: python -m pytest -q -p no:cacheprovider -rs --durations=8 tests/test_shell_gate_windows_box.py tests/test_shell_gate_box.py
+        run: python -m pytest -q -p no:cacheprovider -rs tests/test_shell_gate_windows_box.py tests/test_shell_gate_box.py
         env:
           AINIR_REQUIRE_BOX: '1'
       - if: matrix.who == 'person'
         run: python -u scripts/check_windows_box_standard_user.py
       - run: python -m ainir demo skill-attack
-        if: ${{ !cancelled() && matrix.who == 'administrator' }}
-      - run: python -u scripts/explore_names.py
         if: ${{ !cancelled() && matrix.who == 'administrator' }}

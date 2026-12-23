@@ -40,7 +40,7 @@ A skill's script says it is a config check. It steals a cookie file, sends it of
 |---|---|
 | Linux, WSL2 | run in a box, once [bubblewrap](https://github.com/containers/bubblewrap) is installed |
 | macOS | run in a box |
-| Windows | **refused for now**; use WSL2 |
+| Windows | run in a box, after `ainir shell box-setup` once as an administrator. [Name lookups still get out](docs/shell_gate.md#on-windows); under WSL2 nothing does |
 
 We tested it against our own imitation, not against a real campaign. Set it up with [`docs/shell_gate.md`](docs/shell_gate.md), which also says [what it cannot stop](docs/shell_gate.md#what-it-cannot-stop).
 

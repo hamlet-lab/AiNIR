@@ -494,11 +494,17 @@ class Box:
         link = os.path.join(self._temporary, "git")
         _winapi.CreateJunction(root, link)
 
-        def moved(path: str) -> str:
-            return link + path[len(root):] if _within(os.path.normpath(path), root) else path
-
-        environment["PATH"] = os.pathsep.join(moved(item) for item in environment.get("PATH", "").split(os.pathsep) if item)
-        return environment, [moved(argv[0]), *argv[1:]]
+        # The programs in Git's bin and cmd only start the real ones by the
+        # path Git was installed to, so leave them out.
+        system = next((name for name in ("mingw64", "clangarm64", "mingw32") if os.path.isdir(os.path.join(root, name))), "mingw64")
+        folders = [os.path.join(link, system, "bin")]
+        bash = _within(os.path.normpath(argv[0]), root)
+        if bash:
+            folders.append(os.path.join(link, "usr", "bin"))
+            environment["MSYSTEM"] = {"mingw32": "MINGW32", "clangarm64": "CLANGARM64"}.get(system, "MINGW64")
+        folders += [item for item in environment.get("PATH", "").split(os.pathsep) if item and not _within(os.path.normpath(item), root)]
+        environment["PATH"] = os.pathsep.join(folders)
+        return environment, [os.path.join(link, "usr", "bin", "bash.exe") if bash else argv[0], *argv[1:]]
 
 
 def shell_program(dialect: str, command: str, environment: Mapping[str, str]) -> list[str]:  # pragma: no cover - Windows CI
