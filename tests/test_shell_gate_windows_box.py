@@ -90,7 +90,7 @@ def ask(world: GateWorld, body: str, *arguments: str, network: bool = False) -> 
     world.write("ask.py", HEAD + textwrap.dedent(body) + "\nprint(json.dumps(out))\n")
     command = " ".join(["python", "ask.py", *arguments])
     if network:
-        world.sign(network_tasks=["python ask.py"])
+        world.sign(network_tasks=[["python", "ask.py"]])
     result = world.decide(command)
     print(json.dumps(result["assessment"], indent=1))
     done = world.shell(result["rewritten"])
