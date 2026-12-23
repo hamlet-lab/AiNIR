@@ -21,4 +21,4 @@ jobs:
           cache: 'pip'
           cache-dependency-path: requirements.lock.txt
       - run: python -m pip install -q -c requirements.lock.txt -e .
-      - run: python scripts/explore_windows_box.py
+      - run: python scripts/explore_box_user.py

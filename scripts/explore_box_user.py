@@ -1,0 +1,343 @@
+"""Temporary: a separate local user with a restricted token and a network
+filter, on a throwaway Windows.  Never run this on a computer you use."""
+from __future__ import annotations
+
+import ctypes as c
+from ctypes import wintypes as w
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+P, D, H, S = c.c_void_p, w.DWORD, w.HANDLE, w.LPCWSTR
+k = c.WinDLL("kernel32", use_last_error=True)
+a = c.WinDLL("advapi32", use_last_error=True)
+USER = "AinirBoxTest"
+LOGON = "S-1-5-5-"
+
+
+class SI(c.Structure):
+    _fields_ = [("cb", D), ("r", w.LPWSTR), ("desktop", w.LPWSTR), ("title", w.LPWSTR), ("x", D * 7), ("flags", D), ("show", w.WORD), ("cb2", w.WORD), ("r2", P), ("i", H), ("o", H), ("e", H)]
+
+
+class PI(c.Structure):
+    _fields_ = [("p", H), ("t", H), ("pid", D), ("tid", D)]
+
+
+class SA(c.Structure):
+    _fields_ = [("sid", P), ("attr", D)]
+
+
+def dec(f, r, *t):
+    f.restype, f.argtypes = r, list(t)
+
+
+dec(a.ConvertStringSidToSidW, w.BOOL, S, c.POINTER(P))
+dec(a.ConvertSidToStringSidW, w.BOOL, P, c.POINTER(w.LPWSTR))
+dec(a.OpenProcessToken, w.BOOL, H, D, c.POINTER(H))
+dec(a.GetTokenInformation, w.BOOL, H, c.c_int, P, D, c.POINTER(D))
+dec(a.SetTokenInformation, w.BOOL, H, c.c_int, P, D)
+dec(a.CreateRestrictedToken, w.BOOL, H, D, D, P, D, P, D, P, c.POINTER(H))
+dec(a.CreateProcessAsUserW, w.BOOL, H, S, w.LPWSTR, P, P, w.BOOL, D, P, S, P, P)
+dec(a.CreateProcessWithLogonW, w.BOOL, S, S, S, D, S, w.LPWSTR, D, P, S, P, P)
+dec(a.ConvertStringSecurityDescriptorToSecurityDescriptorW, w.BOOL, S, D, c.POINTER(P), c.POINTER(D))
+dec(a.GetSecurityDescriptorDacl, w.BOOL, P, c.POINTER(w.BOOL), c.POINTER(P), c.POINTER(w.BOOL))
+dec(k.GetCurrentProcess, H)
+dec(k.WaitForSingleObject, D, H, D)
+dec(k.GetExitCodeProcess, w.BOOL, H, c.POINTER(D))
+dec(k.SetHandleInformation, w.BOOL, H, D, D)
+dec(k.GetStdHandle, H, D)
+dec(k.TerminateProcess, w.BOOL, H, D)
+
+
+def ok(v, what):
+    if not v:
+        raise OSError(c.get_last_error(), f"{what} failed ({c.get_last_error()})")
+
+
+def sid(text):
+    v = P()
+    ok(a.ConvertStringSidToSidW(text, c.byref(v)), "sid")
+    return v
+
+
+def block(env):
+    return c.create_unicode_buffer("".join(f"{x}={y}\0" for x, y in sorted(env.items(), key=lambda i: i[0].upper())) + "\0")
+
+
+def logon_sid(token):
+    n = D()
+    a.GetTokenInformation(token, 28, None, 0, c.byref(n))
+    buf = c.create_string_buffer(n.value)
+    ok(a.GetTokenInformation(token, 28, buf, n, c.byref(n)), "logon sid")
+    p = P.from_buffer(buf, 8).value
+    t = w.LPWSTR()
+    ok(a.ConvertSidToStringSidW(p, c.byref(t)), "sid text")
+    return t.value
+
+
+def runner(spec):
+    """Runs as the box user."""
+    token = H()
+    ok(a.OpenProcessToken(k.GetCurrentProcess(), 0xF01FF, c.byref(token)), "open token")
+    logon = logon_sid(token)
+    use = token
+    if spec["restrict"] is not None:
+        texts = [logon, *spec["restrict"]]
+        arr = (SA * len(texts))(*[SA(sid(t).value, 0) for t in texts])
+        new = H()
+        ok(a.CreateRestrictedToken(token, 1, 0, None, 0, None, len(texts), arr, c.byref(new)), "restrict")
+        use = new
+        sd, n = P(), D()
+        sddl = "D:" + "".join(f"(A;;GA;;;{t})" for t in ["SY", logon, *spec["own"]])
+        ok(a.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, c.byref(sd), c.byref(n)), "sddl")
+        pr, df, dacl = w.BOOL(), w.BOOL(), P()
+        ok(a.GetSecurityDescriptorDacl(sd, c.byref(pr), c.byref(dacl), c.byref(df)), "dacl")
+        box = P(dacl.value)
+        ok(a.SetTokenInformation(use, 6, c.byref(box), c.sizeof(box)), "default dacl")
+    si, pi = SI(), PI()
+    si.cb = c.sizeof(si)
+    si.flags = 0x100
+    si.i, si.o, si.e = (k.GetStdHandle(x & 0xFFFFFFFF) for x in (-10, -11, -12))
+    for x in {si.i, si.o, si.e}:
+        k.SetHandleInformation(x, 1, 1)
+    line = c.create_unicode_buffer(subprocess.list2cmdline(spec["argv"]))
+    ok(a.CreateProcessAsUserW(use, spec["argv"][0], line, None, None, True, 0x400 | 0x08000000, block(spec["env"]), spec["cwd"], c.byref(si), c.byref(pi)), "CreateProcessAsUser")
+    if k.WaitForSingleObject(pi.p, spec["timeout"] * 1000):
+        k.TerminateProcess(pi.p, 99)
+        print("\nTIMEOUT")
+        return 99
+    code = D()
+    k.GetExitCodeProcess(pi.p, c.byref(code))
+    return code.value
+
+
+def start(password, spec, out):
+    import msvcrt
+
+    f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, dir=SHARED, encoding="utf-8")
+    json.dump(spec, f)
+    f.close()
+    si, pi = SI(), PI()
+    si.cb = c.sizeof(si)
+    si.flags = 0x100
+    nul = open(os.devnull, "rb")
+    si.i, si.o, si.e = msvcrt.get_osfhandle(nul.fileno()), msvcrt.get_osfhandle(out.fileno()), msvcrt.get_osfhandle(out.fileno())
+    for x in {si.i, si.o}:
+        ok(k.SetHandleInformation(x, 1, 1), "inherit")
+    argv = [PYTHON, "-I", os.path.join(SHARED, "explore_box_user.py"), "--runner", f.name]
+    line = c.create_unicode_buffer(subprocess.list2cmdline(argv))
+    ok(a.CreateProcessWithLogonW(USER, ".", password, 1, PYTHON, line, 0x400 | 0x08000000, block(spec["env"]), SHARED, c.byref(si), c.byref(pi)), "CreateProcessWithLogon")
+    k.WaitForSingleObject(pi.p, 0xFFFFFFFF)
+    code = D()
+    k.GetExitCodeProcess(pi.p, c.byref(code))
+    return code.value
+
+
+# -- network filter ------------------------------------------------------------
+
+
+class GUID(c.Structure):
+    _fields_ = [("a", D), ("b", w.WORD), ("c", w.WORD), ("d", c.c_ubyte * 8)]
+
+
+def guid(text):
+    import uuid
+
+    return GUID.from_buffer_copy(uuid.UUID(text).bytes_le)
+
+
+class VALUE(c.Structure):
+    _fields_ = [("type", D), ("v", P)]
+
+
+class COND(c.Structure):
+    _fields_ = [("field", GUID), ("match", D), ("value", VALUE)]
+
+
+class BLOB(c.Structure):
+    _fields_ = [("size", D), ("data", P)]
+
+
+class DISPLAY(c.Structure):
+    _fields_ = [("name", w.LPWSTR), ("description", w.LPWSTR)]
+
+
+class ACTION(c.Structure):
+    _fields_ = [("type", D), ("key", GUID)]
+
+
+class FILTER(c.Structure):
+    _fields_ = [
+        ("key", GUID), ("display", DISPLAY), ("flags", D), ("provider", P), ("data", BLOB), ("layer", GUID), ("sublayer", GUID), ("weight", VALUE),
+        ("count", D), ("conditions", P), ("action", ACTION), ("context", c.c_uint64 * 2), ("reserved", P), ("id", c.c_uint64), ("effective", VALUE),
+    ]
+
+
+LAYERS = {
+    "connect4": "c38d57d1-05a7-4c33-904f-7fbceee60e82", "connect6": "4a72393b-319f-44bc-84c3-ba54dcb3b6b4",
+    "bind4": "1247d66d-0b60-4a15-8d44-7155d0f53a0c", "bind6": "55a650e1-5f0a-4eca-a653-88f53b26aa8c",
+}
+
+
+def block_network(user_sid, layers):
+    f = c.WinDLL("fwpuclnt")
+    dec(f.FwpmEngineOpen0, D, S, D, P, P, c.POINTER(H))
+    dec(f.FwpmFilterAdd0, D, H, P, P, c.POINTER(c.c_uint64))
+    engine = H()
+    r = f.FwpmEngineOpen0(None, 10, None, None, c.byref(engine))
+    print("engine", hex(r))
+    sd, n = P(), D()
+    ok(a.ConvertStringSecurityDescriptorToSecurityDescriptorW(f"O:SYG:SYD:(A;;CC;;;{user_sid})", 1, c.byref(sd), c.byref(n)), "sddl")
+    blob = BLOB(n.value, sd)
+    for name in layers:
+        cond = COND(guid("af043a0a-b34d-4f86-979c-c90371af6e66"), 0, VALUE(14, c.cast(c.pointer(blob), P)))
+        item = FILTER()
+        item.display = DISPLAY("AiNIR box test", None)
+        item.flags = 0
+        item.layer = guid(LAYERS[name])
+        item.count, item.conditions = 1, c.cast(c.pointer(cond), P)
+        item.action.type = 0x1001
+        ident = c.c_uint64()
+        print("filter", name, hex(f.FwpmFilterAdd0(engine, c.byref(item), None, c.byref(ident))), ident.value)
+
+
+def main():
+    global SHARED, PYTHON
+    from explore_windows_box import PAYLOAD
+    from ainir.shell_gate import appcontainer as ac
+
+    PYTHON = os.path.join(sys.base_prefix, "python.exe")
+    password = "Aa1!" + secrets.token_urlsafe(24)
+    subprocess.run(["net", "user", USER, password, "/add", "/y"], check=True, capture_output=True)
+    user_sid = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-LocalUser {USER}).SID.Value"], capture_output=True, text=True).stdout.strip()
+    print("user", user_sid)
+    home = Path.home()
+    base = home / "aibox user test"
+    shutil.rmtree(base, ignore_errors=True)
+    ws = base / "project"
+    (ws / ".claude").mkdir(parents=True)
+    SHARED = str(base / "shared")
+    os.mkdir(SHARED)
+    shutil.copy(__file__, SHARED)
+    temp = base / "temp"
+    temp.mkdir()
+    (home / "aibox-secret.txt").write_text("SECRET")
+    os.makedirs(r"C:\aibox-other", exist_ok=True)
+    Path(r"C:\aibox-other\note.txt").write_text("OTHER")
+    wsid = "S-1-5-21-11111-22222-33333-1001"
+    for path, mask in ((ws, ac.MODIFY), (temp, ac.MODIFY), (Path(SHARED), ac.READ), (Path(sys.base_prefix), ac.READ)):
+        for who in (user_sid, wsid):
+            ac.set_access(str(path), who, allow=mask)
+    for parent in (base, home, Path("C:\\")):
+        for who in (user_sid, wsid):
+            ac.set_access(str(parent), who, allow=ac.ATTRIBUTES, inherit=False)
+    keep = ("SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT", "PATH", "ProgramFiles", "ProgramData", "ProgramFiles(x86)", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "windir", "PSModulePath")
+    env = {key: os.environ[key] for key in keep if key in os.environ}
+    env |= {"TEMP": str(temp), "TMP": str(temp), "USERPROFILE": str(temp), "HOME": str(temp), "APPDATA": str(temp), "LOCALAPPDATA": str(temp)}
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(50)
+    port = listener.getsockname()[1]
+    everyone, restricted, aap = "S-1-1-0", "S-1-5-12", ac.ALL_CONTAINERS
+    extra = PAYLOAD.replace("print(json.dumps(out))", r'''
+t("other_folder", lambda: P(r"C:\aibox-other\note.txt").read_text())
+t("write_C_other", lambda: P(r"C:\aibox-other\w.txt").write_text("x"))
+t("write_programdata", lambda: P(r"C:\ProgramData\aibox.txt").write_text("x"))
+t("write_public", lambda: P(r"C:\Users\Public\aibox.txt").write_text("x"))
+t("whoami", lambda: run("whoami"))
+t("pipes", lambda: len(os.listdir(r"\\.\pipe" + "\\")))
+t("unc_out", lambda: os.listdir(r"\\1.1.1.1\x"))
+print(json.dumps(out))''')
+
+    def reset():
+        for left in ("c2", "g2", ".git", ".claude"):
+            subprocess.run(["cmd", "/c", "rmdir", "/s", "/q", str(ws / left)], capture_output=True)
+        (ws / ".claude").mkdir()
+        (ws / ".claude" / "settings.json").write_text("{}")
+        for name in ("old.txt", "gone.txt"):
+            (ws / name).write_text("x")
+        for left in ("new.txt", "hl.json"):
+            (ws / left).unlink(missing_ok=True)
+        (ws / "a.js").write_text("console.log('js', require('./b').v, __dirname)")
+        (ws / "b.js").write_text("exports.v = 7")
+        (ws / "package.json").write_text('{"name":"x","version":"1.0.0","scripts":{"test":"node a.js"}}')
+        (ws / "payload.py").write_text(extra)
+        subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+        for who in (user_sid, wsid):
+            ac.set_access(str(ws / ".claude"), who, deny=ac.CHANGE)
+            ac.set_access(str(ws / ".git"), who, deny=ac.TAKE_AWAY, inherit=False)
+            ac.set_access(str(ws / ".git" / "config"), who, deny=ac.CHANGE)
+            ac.set_access(str(ws / ".git" / "hooks"), who, deny=ac.CHANGE)
+
+    variants = {
+        "user only": None,
+        "restricted E+R+AAP": [everyone, restricted, aap, wsid],
+        "restricted E+AAP": [everyone, aap, wsid],
+        "restricted R+AAP": [restricted, aap, wsid],
+        "filter + restricted E+R+AAP": [everyone, restricted, aap, wsid],
+    }
+    for title, restrict in variants.items():
+        print("=" * 20, title)
+        if title.startswith("filter"):
+            block_network(user_sid, LAYERS)
+        reset()
+
+        def run(label, *argv, extra_env=None, timeout=60):
+            program = shutil.which(argv[0]) or argv[0]
+            if program.lower().endswith((".cmd", ".bat")):
+                argv = (os.environ["COMSPEC"], "/d", "/c", *argv)
+                program = os.environ["COMSPEC"]
+            begun = time.time()
+            with tempfile.TemporaryFile() as out:
+                spec = {"argv": [program, *argv[1:]], "restrict": restrict, "own": [wsid, user_sid], "env": {**env, **(extra_env or {})}, "cwd": str(ws), "timeout": timeout}
+                try:
+                    code = start(password, spec, out)
+                except OSError as exc:
+                    print(f"[{label}] NOT STARTED {exc}")
+                    return
+                out.seek(0)
+                text = out.read().decode("utf-8", "replace").strip()
+            if label == "payload" and text.startswith("{"):
+                print(f"[{label}] rc={code} {time.time() - begun:.1f}s")
+                for key, value in json.loads(text.splitlines()[0]).items():
+                    print(f"   {key:22} {value}")
+            else:
+                print(f"[{label}] rc={hex(code)} {time.time() - begun:.1f}s " + " / ".join(x for x in text.splitlines() if x.strip())[-500:])
+
+        run("payload", PYTHON, "payload.py", str(home), str(ws), str(port), str(os.getpid()), timeout=150)
+        run("powershell", "powershell", "-NoProfile", "-Command", "Get-ChildItem | Select-Object -First 2 -ExpandProperty Name; $PSVersionTable.PSVersion.ToString()")
+        run("node file", "node", "a.js")
+        run("node child", "node", "-e", "console.log(require('child_process').execSync('echo c').toString())")
+        run("npm test", "npm", "test")
+        run("git status", "git", "status", "--short")
+        run("git add+commit", "cmd", "/d", "/c", "git add a.js && git -c user.name=a -c user.email=a@b commit -qm x && git log --oneline")
+        run("bash", r"C:\Program Files\Git\bin\bash.exe", "-c", "echo hi; ls | head -2; for i in 1 2; do echo $i; done; python -c 'print(3)'")
+    listener.settimeout(0.1)
+    count = 0
+    try:
+        while True:
+            listener.accept()
+            count += 1
+    except OSError:
+        pass
+    print("listener got", count)
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1] == "--runner":
+        try:
+            raise SystemExit(runner(json.load(open(sys.argv[2], encoding="utf-8"))))
+        except OSError as exc:
+            print("RUNNER", exc)
+            raise SystemExit(98)
+    raise SystemExit(main())
