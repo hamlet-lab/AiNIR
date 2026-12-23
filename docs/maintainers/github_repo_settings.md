@@ -62,8 +62,8 @@ The repository contains [`../assets/ainir-social-preview.png`](../../assets/aini
 The asset communicates:
 
 > **Model output is a claim, not a fact.**
->
-> AI proposes. AiNIR checks whether the proposal has earned the right to proceed.
+
+The lines next to it are the eight tool calls of `ainir demo mcp-attack` in order: four pass through AiNIR, four are refused. `scripts/render_images.py` draws it, with the README and docs images, from real runs. GitHub asks for a PNG, JPG or GIF under 1 MB, 1280 × 640 for best display; it is uploaded by hand under Settings → Social preview.
 
 The presence of the asset in Git does not prove that GitHub's repository-level social-preview setting is currently rendering it. Verify the actual preview in the GitHub UI whenever that setting matters.
 

@@ -4,6 +4,7 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 
 ## Unreleased
 
+- New README, docs and social-preview images in one style, for light and dark themes. `scripts/render_images.py` draws them from real runs of `ainir demo`, `ainir demo mcp-attack` and the Trust Gate and stops if an outcome changed; `tests/test_readme_images.py` checks the same facts. They replace three GIFs that no longer matched the code (the attack GIF showed 8 receipts instead of 12 and said results are not inspected; the Trust Gate GIFs showed failed capability and transaction checks that pass) and `scripts/render_mcp_attack_gif.py`.
 - `ainir mcp desktop-config` and `ainir mcp doctor` also take `--app codex` (TOML in `~/.codex/config.toml` or `$CODEX_HOME`; only the entry's own tables are rewritten, the rest is kept line for line and checked by parsing it back), `--app windsurf` (`~/.codeium/windsurf/mcp_config.json`) and `--app gemini-cli` (`~/.gemini/settings.json`). The Codex entry waits longer than the proxy's approval wait; `doctor` names a Codex timeout that is too short and Gemini's `trust: true`.
 
 ## 1.0.0rc3

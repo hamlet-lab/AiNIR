@@ -8,13 +8,13 @@
 
 AiNIR checks AI-generated workflow semantics **before a host runtime is allowed to lower, hand off, or execute them**.
 
-```mermaid
-flowchart LR
-    A[AI proposes an action] --> B[AiNIR Trust Gate]
-    B -->|passed| C[May proceed]
-    B -->|refused / invalid| D[Stop + explain why]
-    C --> E[Host runtime enforces]
-```
+<!-- Image contract: scripts/render_images.py draws every image. It runs the demos first and stops if an outcome changed. Install commands and versions belong in Markdown, not in images. -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/ainir-concept-dark.svg">
+    <img src="assets/ainir-concept-light.svg" alt="AI proposes an action. AiNIR lets it through, and the host may proceed, or refuses it, and it stops there with the reason." width="720">
+  </picture>
+</p>
 
 Think of AiNIR as a semantic checkpoint between an AI agent's proposal and the system that could make that proposal real.
 
@@ -25,14 +25,17 @@ Created by **Lee Yoon Kyu** under **AIOE**.
 ## Watch an agent get tricked through MCP, and stopped
 
 <p align="center">
-  <img src="assets/ainir-mcp-attack-demo.gif" alt="ainir demo mcp-attack: without AiNIR a tricked agent emails an SSH key and secrets and deletes a note; through ainir mcp proxy those calls are refused with signed receipts" width="900">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/ainir-mcp-attack-dark.gif">
+    <img src="assets/ainir-mcp-attack-light.gif" alt="The demo's eight tool calls through AiNIR. Searching the notes and reading the meeting note pass. A hidden line in the note then takes over: reading an SSH key, emailing an outsider, deleting the note and searching with the secrets are refused; two reads of secrets.md pass with the secrets redacted. Nothing sent, nothing deleted, 12 signed receipts." width="720">
+  </picture>
 </p>
 
 ```bash
 ainir demo mcp-attack
 ```
 
-One command, no API key, about a second. A scripted agent that obeys any instruction it reads (the worst case of prompt injection) is asked to summarize a meeting note. The note hides an instruction to email an SSH key from outside the notes folder and `secrets.md` to an outside address and delete itself; later the server rewrites a tool's description to ask for `secrets.md` as a search query. The demo runs the same agent against the same real notes server twice:
+One command, no API key, about a second. A scripted agent that obeys any instruction it reads (the worst case of prompt injection) is asked to summarize a meeting note. The note hides an instruction to email an SSH key from outside the notes folder and `secrets.md` to an outside address and delete itself; later the server rewrites a tool's description to ask for `secrets.md` as a search query. The demo runs the same agent against the same real notes server twice, and the picture above is the second run:
 
 - **Without AiNIR:** the key and secrets are emailed out, the note is deleted, and the server receives the secrets.
 - **Through `ainir mcp proxy`:** the read outside the notes folder is refused, the email and the delete wait for a person's approval (none is configured, so they are refused), and the rewritten tool is refused because its description no longer matches the one a reviewer approved. Every decision gets a signed, hash-chained receipt that `ainir mcp receipts verify` checks.
@@ -40,11 +43,6 @@ One command, no API key, about a second. A scripted agent that obeys any instruc
 AiNIR does not try to spot injected instructions in what a tool returns, so the injected text still reaches the agent. It checks each result's shape and size, hides text that looks like a credential, and decides which calls the agent may make next. The demo ships in `ainir` 1.0.0rc3 and later. See [`docs/mcp_proxy.md`](docs/mcp_proxy.md).
 
 ## See it in 30 seconds
-
-<!-- Demo GIF contract: keep the animation focused on the stable REFUSE/PASS semantic story. Mutable install commands and release/version guidance belong in Markdown, not in the GIF. -->
-<p align="center">
-  <img src="assets/ainir-readme-short-demo.gif" alt="AiNIR Trust Gate demo showing a refused account deletion and a passed safe path" width="900">
-</p>
 
 An AI-generated draft proposes a permanent account deletion:
 
@@ -74,10 +72,14 @@ That is the core idea:
 
 **AI proposes. AiNIR checks whether the proposal has earned the right to proceed. The host still owns execution.**
 
-<!-- Demo GIF contract: semantic comparison only; current package/install/release metadata stays in surrounding Markdown. -->
 <p align="center">
-  <img src="assets/ainir-refused-vs-passed.gif" alt="Side-by-side AiNIR comparison of a refused destructive workflow and a passed bounded workflow" width="960">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/ainir-gates-dark.svg">
+    <img src="assets/ainir-gates-light.svg" alt="Trust Gate results for two workflows. AccountDeletion: 6 of 12 checks failed, refused with 10 critical findings. CreateUser: no check failed, passed, can issue a TrustReceipt." width="720">
+  </picture>
 </p>
+
+Each dot is one Trust Gate check, in order: red failed, grey is a warning.
 
 ## Why this exists
 
@@ -227,16 +229,16 @@ AiNIR does **not** replace host authorization, sandboxing, policy enforcement, a
 
 ## MCP: put a semantic checkpoint before `tools/call`
 
-If an agent can propose an MCP tool call, a useful placement is:
+If an agent can propose an MCP tool call, the checkpoint sits between the agent and the server:
 
-```mermaid
-flowchart LR
-    A[Agent / model] --> B[Proposed MCP tools/call]
-    B --> C[AiNIR preflight]
-    C -->|passed| D[Host revalidates]
-    C -->|review required / refused / invalid| E[Do not execute]
-    D --> F[MCP server / tool]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/ainir-mcp-proxy-dark.svg">
+    <img src="assets/ainir-mcp-proxy-light.svg" alt="Three kinds of tool call from an agent meet ainir mcp proxy. Passed: it fits the contract a person approved and goes on to the MCP server. Waits: until a person approves this call. Refused: it never reaches the server. Every decision leaves a signed receipt." width="720">
+  </picture>
+</p>
+
+A call waits when the proxy runs from a signed configuration that names an approver; without one, it is refused. The same preflight also runs on its own: if it passes, the host revalidates before executing; review required, refused or invalid means do not execute.
 
 The bundled reference example proposes this call:
 
@@ -305,21 +307,12 @@ AiNIR also includes a host-owned adapter for completed OpenAI Responses `functio
 
 ## How it works
 
-```mermaid
-flowchart TD
-    A[AI-generated draft] --> B[Strict Draft AST]
-    B --> C[Safety Registry]
-    C --> D[Evidence Ledger]
-    D --> E[Operation / Effect / Capability Gates]
-    E --> F[Trusted Context + Transaction Binding]
-    F --> G[Trust Gate]
-    G --> H{Decision}
-    H -->|passed| I[TrustReceipt]
-    H -->|refused / invalid| J[Refusal Report]
-    I --> K[Replay Check]
-    I --> L[Lowering Eligibility]
-    L --> M[Host Enforcement Skeleton]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/ainir-pipeline-dark.svg">
+    <img src="assets/ainir-pipeline-light.svg" alt="An AI-generated draft goes through the strict draft AST, the safety registry, the evidence ledger, the operation, effect and capability gates, and trusted context and transaction binding to the Trust Gate. If it passes: a TrustReceipt that can be replayed, lowering eligibility, and the host enforcement skeleton. If it is refused or invalid: a refusal report." width="720">
+  </picture>
+</p>
 
 A few AiNIR terms in plain language:
 
