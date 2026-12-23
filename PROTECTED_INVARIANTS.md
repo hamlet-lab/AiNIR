@@ -32,3 +32,9 @@ AiNIR may normalize and assess a reviewed MCP `tools/call` proposal, but it must
 | ID | Invariant |
 |---|---|
 | `AINIR-I017` | A host-framework adapter may bind finalized host-observed artifacts to reviewed AiNIR contracts, but it cannot call the provider API, import execution authority, submit tool output, handle credentials, infer semantics from descriptions, replace host authorization, or execute the tool. Nested binding, envelope, context, and assessment identities must remain cross-consistent. |
+
+## I018 — The shell gate only narrows, and never guesses
+
+| ID | Invariant |
+|---|---|
+| `AINIR-I018` | The shell gate lets a command run unboxed only when every program in it matches a reviewed contract; what it cannot prove runs in a box that passed its own probe, or not at all. Skill code never runs without a person's signature over the exact content, and then only in the box. Any error is a refusal. The verdict is a pure function of the command, the signed policy, the contracts and the recorded facts. The Trust Gate, the MCP preflight and the other core paths do not depend on the gate and still execute nothing. |

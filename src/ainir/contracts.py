@@ -95,6 +95,12 @@ MCP_CALL_RECEIPT_CONTRACT: Final = "ainir.mcp-call-receipt.v1"
 MCP_RESULT_RECEIPT_KIND: Final = "AiNIRMCPResultReceipt"
 MCP_RESULT_RECEIPT_CONTRACT: Final = "ainir.mcp-result-receipt.v1"
 
+SHELL_DECISION_RECEIPT_KIND: Final = "AiNIRShellDecisionReceipt"
+SHELL_DECISION_RECEIPT_CONTRACT: Final = "ainir.shell-decision-receipt.v1"
+
+SHELL_RUN_RECEIPT_KIND: Final = "AiNIRShellRunReceipt"
+SHELL_RUN_RECEIPT_CONTRACT: Final = "ainir.shell-run-receipt.v1"
+
 CONTRACT_MANIFEST_KIND: Final = "AiNIRArtifactContractManifest"
 CONTRACT_MANIFEST_VERSION: Final = "ainir.artifact-contract-manifest.v1"
 
@@ -275,6 +281,20 @@ _ARTIFACT_CONTRACTS: Final = (
         status="implemented",
     ),
     ArtifactContractInfo(
+        name="shell_decision_receipt",
+        kind=SHELL_DECISION_RECEIPT_KIND,
+        identifier=SHELL_DECISION_RECEIPT_CONTRACT,
+        schema="shell_decision_receipt.schema.json",
+        status="implemented",
+    ),
+    ArtifactContractInfo(
+        name="shell_run_receipt",
+        kind=SHELL_RUN_RECEIPT_KIND,
+        identifier=SHELL_RUN_RECEIPT_CONTRACT,
+        schema="shell_run_receipt.schema.json",
+        status="implemented",
+    ),
+    ArtifactContractInfo(
         name="trust_receipt_replay_report",
         kind=TRUST_RECEIPT_REPLAY_REPORT_KIND,
         identifier=TRUST_RECEIPT_REPLAY_REPORT_CONTRACT,
@@ -410,6 +430,10 @@ __all__ = [
     "REGISTRY_MIGRATION_RECORD_KIND",
     "REGISTRY_SNAPSHOT_CONTRACT",
     "REGISTRY_SNAPSHOT_KIND",
+    "SHELL_DECISION_RECEIPT_CONTRACT",
+    "SHELL_DECISION_RECEIPT_KIND",
+    "SHELL_RUN_RECEIPT_CONTRACT",
+    "SHELL_RUN_RECEIPT_KIND",
     "SUPPORTED_TRUST_GATE_DECISION_VERSIONS",
     "SUPPORTED_TRUST_RECEIPT_VERSIONS",
     "TRUST_GATE_DECISION_CONTRACT",

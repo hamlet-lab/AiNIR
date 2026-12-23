@@ -348,7 +348,7 @@ On macOS the same works: the script makes the users with `dscl` (no login shell,
 
 A proxy decides what happens to the calls that go through it. An agent that can also run any shell command, as a user who can reach the files, does not need to go through it: it can delete the file itself. That is true of every MCP gateway, firewall or policy engine, not only this one. AiNIR's guarantee is about the calls it sees, and its receipts say which calls those were.
 
-To close that path, give the agent no raw shell (or one inside a sandbox: a container, a VM, or an OS sandbox with no write access to the workspace and no access to the proxy user's files), and give it the protected resources only through the proxy. The steps above, a separate user plus a sandboxed or absent shell, are what make the approval the only way to the delete.
+To close that path, put the shell behind a gate too ([`ainir shell`](shell_gate.md) hides the home folder and the gate's own files from whatever it cannot prove, but the workspace stays reachable), or give the agent no raw shell (or one inside a sandbox: a container, a VM, or an OS sandbox with no write access to the workspace and no access to the proxy user's files), and give it the protected resources only through the proxy. The steps above, a separate user plus a sandboxed or absent shell, are what make the approval the only way to the delete.
 
 ## Receipts
 

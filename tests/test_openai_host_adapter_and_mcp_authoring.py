@@ -438,6 +438,6 @@ def test_readiness_release_ci_and_distribution_are_wired(tmp_path: Path) -> None
     assert "run_openai_function_tool_adapter_check" in phase30
     assert "p7_openai_function_tool_adapter" in phase30
     assert "installed_wheel_openai_function_tool_adapter" in distribution
-    assert "{verify,trust,receipt,profile,conformance,mcp,openai,evidence,registry,contracts,keys,lower,demo}" in distribution
+    assert "{verify,trust,receipt,profile,conformance,mcp,shell,openai,evidence,registry,contracts,keys,lower,demo}" in distribution
     assert "check_openai_function_tool_adapter.py" in workflow
     assert "tests/test_openai_host_adapter_and_mcp_authoring.py" in workflow

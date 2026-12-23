@@ -41,6 +41,8 @@ PUBLIC_SCHEMA_NAMES: tuple[str, ...] = (
     "registry_diff.schema.json",
     "registry_migration_record.schema.json",
     "registry_snapshot.schema.json",
+    "shell_decision_receipt.schema.json",
+    "shell_run_receipt.schema.json",
     "trust_gate_decision.schema.json",
     "trust_receipt.schema.json",
     "trust_receipt_replay_report.schema.json",

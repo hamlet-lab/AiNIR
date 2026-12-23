@@ -507,6 +507,10 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_conf.add_argument("--out-dir", default=ainir_temp_str("ainir_mcp_tool_call_conformance"))
     mcp_conf.add_argument("--json", action="store_true")
 
+    from .shell_gate.cli import add_parser as add_shell_parser
+
+    add_shell_parser(sub)
+
     openai_cmd = sub.add_parser("openai", help="normalize finalized OpenAI function calls without calling the API or executing tools")
     openai_sub = openai_cmd.add_subparsers(dest="openai_command", required=True)
     openai_function = openai_sub.add_parser("function-tool", help="host-owned adapter for Responses function_call items")
@@ -615,18 +619,18 @@ def _build_parser() -> argparse.ArgumentParser:
 
     demo = sub.add_parser(
         "demo",
-        help="run the public demo examples, or 'ainir demo mcp-attack' for an agent tricked through MCP",
+        help="run the public demo examples, or 'ainir demo mcp-attack' or 'skill-attack' for an agent tricked through MCP or by a skill",
     )
     demo.add_argument(
         "scenario",
         nargs="?",
-        choices=["workflows", "mcp-attack"],
+        choices=["workflows", "mcp-attack", "skill-attack"],
         default="workflows",
-        help="workflows (default): the bundled workflow drafts; mcp-attack: the same tricked agent without and with 'ainir mcp proxy'",
+        help="workflows (default): the bundled workflow drafts; mcp-attack: the same tricked agent without and with 'ainir mcp proxy'; skill-attack: a malicious skill without and with the shell gate",
     )
     demo.add_argument("--examples-dir", default="examples")
     demo.add_argument("--out-dir", default=None, help="where results go (default: a folder in the system temp directory)")
-    demo.add_argument("--color", choices=["auto", "always", "never"], default="auto", help="mcp-attack output colour")
+    demo.add_argument("--color", choices=["auto", "always", "never"], default="auto", help="attack demo output colour")
     _add_env_argument(demo)
     return parser
 
@@ -2393,7 +2397,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"lowered: {target}")
         return 0
 
+    if args.command == "shell":
+        from .shell_gate.cli import run_shell
+
+        return run_shell(args)
+
     if args.command == "demo":
+        if args.scenario == "skill-attack":
+            from .skill_attack_demo import run_skill_attack_demo
+
+            return run_skill_attack_demo(Path(args.out_dir or ainir_temp_str("ainir_skill_attack_demo")), color=args.color)
         if args.scenario == "mcp-attack":
             from .mcp_attack_demo import run_mcp_attack_demo
 

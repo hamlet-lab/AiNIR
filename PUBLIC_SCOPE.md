@@ -17,11 +17,12 @@ AiNIR is a bounded, registry-backed semantic trust layer for inspecting AI-gener
 - deterministic offline EvidenceRequest/Record/Policy/Bundle/Resolution/ValidationReport contracts;
 - fixture, root-confined file, and local signed-bundle adapters whose candidates remain outside the Trust Gate Evidence Ledger;
 - a bounded MCP `tools/call` profile, deterministic envelope/host-context/assessment artifacts, and a non-executing host-owned reference adapter;
-- public profile, registry, receipt, and conformance hardening work.
+- public profile, registry, receipt, and conformance hardening work;
+- the opt-in host-side tools next to the core: `ainir mcp proxy`, and `ainir shell`, which starts a coding agent's own commands in a box when it cannot prove what they do.
 
 ## Out of scope
 
-- executing tools, files, payments, account changes, or network actions;
+- executing tools, files, payments, account changes, or network actions in the core;
 - production host runtime, enterprise evidence backend, public-key evidence identity, or production registry governance/signing service;
 - arbitrary AI-generated code verification;
 - universal effect or capability inference;

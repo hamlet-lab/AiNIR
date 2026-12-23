@@ -1,0 +1,460 @@
+# Reviewed contracts for programs a coding agent may run outside the box.
+#
+# This is a list of what is *known*, not of what is dangerous.  A program, an
+# option or an argument form that is not written here is not refused for being
+# missing: it is unproven, so the whole command runs in the box (no network,
+# no home folder) or not at all.  An entry may therefore only be added when
+# every accepted form has exactly the effects listed.
+#
+# Never add an entry, or an option, that can start another program or load
+# code: an interpreter, `find -exec`, `git -c`, `sort --compress-program`,
+# `tar --to-command`, `sed` scripts beyond plain printing, and so on.
+#
+# Argument types: text, int, read_path, read_file (not a folder), write_path, sed_print, jq_filter,
+# date_format, url, clone_url, git_remote, refspec, rev_or_path, npm_package.
+#
+# `box: network` marks a program that only needs the workspace and the
+# network: where there is a box it runs there, with network, instead of on the
+# host.
+kind: AiNIRShellProgramContracts
+version: ainir.shell-program-contracts.v1
+programs:
+  # -- shell builtins and output -------------------------------------------
+  - id: shell.output
+    names: [echo]
+    dialects: [bash]
+    builtin: true
+    raw_text: true
+    effects: [effect.process.output]
+  - id: shell.output.printf
+    names: [printf]
+    dialects: [bash]
+    builtin: true
+    operands: [text...]
+    effects: [effect.process.output]
+  - id: shell.wait
+    names: [sleep]
+    dialects: [bash]
+    operands: [int]
+    min_operands: 1
+    effects: [effect.process.output]
+  - id: shell.output.powershell
+    names: [write-output, write-host, echo]
+    dialects: [powershell]
+    builtin: true
+    operands: [text...]
+    effects: [effect.process.output]
+  - id: shell.noop
+    names: [pwd, "true", "false", ":"]
+    builtin: true
+    effects: [effect.process.output]
+  - id: shell.chdir
+    names: [cd]
+    builtin: true
+    changes_directory: true
+    operands: [read_path]
+    min_operands: 1
+    effects: [effect.resource.read]
+  - id: host.identity
+    names: [whoami, date, uname, arch, hostname, nproc, id]
+    dialects: [bash]
+    # `date -s` and `hostname NAME` change the machine, so neither is here.
+    per_name:
+      date: {flags: "-u -R -I", operands: [date_format]}
+      uname: {flags: "-a -s -r -m -n -p"}
+      id: {flags: "-u -g -G -n"}
+      hostname: {flags: "-s -f"}
+    effects: [effect.process.output]
+  - id: host.which
+    names: [which]
+    dialects: [bash]
+    flags: -a
+    operands: [text...]
+    effects: [effect.process.output]
+  - id: host.which.type
+    names: [type]
+    dialects: [bash]
+    builtin: true
+    flags: -a -t -p -P
+    operands: [text...]
+    effects: [effect.process.output]
+
+  # -- reading files --------------------------------------------------------
+  - id: file.list
+    names: [ls]
+    dialects: [bash]
+    flags: >-
+      -a -A -l -h -r -t -S -R -1 -d -F -p -i -s -n -o -g -G -c -u -v -x -C -k -L -H
+      --all --almost-all --human-readable --recursive --reverse --directory --full-time
+      --group-directories-first --color --classify --inode --size
+    values: {--color=: text, --sort=: text, --time=: text, --time-style=: text}
+    operands: [read_path...]
+    effects: [effect.resource.read]
+  - id: file.read
+    names: [cat, head, tail, wc, nl, tac, rev, cut, tr, fold, expand, column, paste, comm, cksum, md5sum, sha1sum, sha256sum, sha512sum, shasum, base64, od, xxd, hexdump, strings, stat, file, du, df, basename, dirname, realpath, readlink]
+    dialects: [bash]
+    per_name:
+      cat: {flags: "-n -b -A -e -E -s -t -T -v --number --show-all"}
+      head: {flags: "-q -v", values: {-n: int, -c: int, --lines=: int, --bytes=: int}, numeric_flag: true}
+      tail: {flags: "-q -v -r", values: {-n: int, -c: int, --lines=: int, --bytes=: int}, numeric_flag: true}
+      wc: {flags: "-l -w -c -m -L --lines --words --bytes"}
+      nl: {flags: "-p", values: {-b: text, -w: int, -s: text, -n: text, -v: int}}
+      cut: {flags: "-s --complement", values: {-d: text, -f: text, -c: text, -b: text}}
+      tr: {flags: "-d -s -c -C -t", operands: [text...]}
+      fold: {flags: "-s", values: {-w: int}}
+      expand: {values: {-t: int}}
+      column: {flags: "-t", values: {-s: text, -c: int}}
+      paste: {flags: "-s", values: {-d: text}}
+      comm: {flags: "-1 -2 -3"}
+      shasum: {values: {-a: int}}
+      base64: {flags: "-d -D --decode", values: {-w: int, -i: read_path}}
+      od: {flags: "-c -x -b -v", values: {-A: text, -t: text, -N: int, -j: int}}
+      xxd: {flags: "-p -u", values: {-l: int, -s: int, -c: int}, max_operands: 1}
+      hexdump: {flags: "-C -v", values: {-n: int, -s: int}}
+      strings: {flags: "-a", values: {-n: int}}
+      stat: {flags: "-L -t -x", values: {-c: text, -f: text, --format=: text}}
+      file: {flags: "-b -i -L --mime-type --mime --brief"}
+      du: {flags: "-s -h -a -c -k -m -b -x", values: {-d: int, --max-depth=: int}}
+      df: {flags: "-h -k -T -i"}
+      basename: {flags: "-a", values: {-s: text}, operands: [text...]}
+      dirname: {operands: [text...]}
+      realpath: {flags: "-e -m -s"}
+      readlink: {flags: "-f -e -m -n"}
+    operands: [read_path...]
+    effects: [effect.resource.read]
+  - id: file.compare
+    names: [diff, cmp]
+    dialects: [bash]
+    # Files only: between folders, diff opens what the links in them point to.
+    flags: -u -q -N -w -b -B -i -y -s -a -c -l --brief --unified --side-by-side --color
+    values: {-U: int, -W: int, --color=: text}
+    operands: [read_file, read_file]
+    min_operands: 2
+    effects: [effect.resource.read]
+  - id: file.search
+    names: [grep, egrep, fgrep]
+    dialects: [bash]
+    flags: >-
+      -r -n -i -l -L -c -v -w -x -E -F -P -G -o -h -H -s -q -a -I -z
+      --recursive --line-number --ignore-case --files-with-matches --count --invert-match
+      --word-regexp --only-matching --no-messages --color --no-filename --with-filename
+    values: {-A: int, -B: int, -C: int, -m: int, --include=: text, --exclude=: text, --exclude-dir=: text, --include: text, --exclude: text, --exclude-dir: text, --color=: text, --max-count=: int, --context=: int}
+    pattern_options: {-e: text, -f: read_path, --regexp=: text}
+    operands: [text, read_path...]
+    min_operands: 1
+    numeric_flag: true
+    effects: [effect.resource.read]
+    # -R is left out: it follows links that may lead out of the workspace.
+  - id: file.search.ripgrep
+    names: [rg]
+    dialects: [bash]
+    # --pre and --hostname-bin start a program; -z runs a decompressor.
+    flags: >-
+      -n -N -i -s -S -l -c -v -w -x -F -o -H -I -U -P -u -uu -. -0
+      --files --hidden --no-ignore --line-number --ignore-case --files-with-matches --count
+      --fixed-strings --smart-case --multiline --no-heading --heading --stats --json --type-list
+      --files-without-match --no-filename --word-regexp --only-matching --sort-files
+    values: {-A: int, -B: int, -C: int, -m: int, -g: text, -t: text, -T: text, --glob=: text, --glob: text, --type=: text, --type: text, --max-count=: int, --max-depth=: int, --max-depth: int, --sort=: text, --sort: text, --color=: text, --color: text, -j: int, -d: int}
+    pattern_options: {-e: text, -f: read_path, --regexp=: text}
+    no_pattern_options: [--files, --type-list]
+    operands: [text, read_path...]
+    effects: [effect.resource.read]
+  - id: file.find
+    names: [find]
+    dialects: [bash]
+    style: find
+    # Not here: -exec, -execdir, -ok, -okdir (start programs), -delete, -fprint* (write), -L, -follow (leave the workspace through links).
+    flags: -print -print0 -ls -prune -o -or -a -and -not "!" -empty -readable -writable -executable -true -false -daystart -depth -xdev -mount -quit -P
+    values: {-name: text, -iname: text, -path: text, -ipath: text, -wholename: text, -regex: text, -iregex: text, -regextype: text, -type: text, -maxdepth: int, -mindepth: int, -size: text, -mtime: text, -atime: text, -ctime: text, -mmin: text, -amin: text, -cmin: text, -perm: text, -user: text, -group: text, -newer: read_path, -printf: text}
+    operands: [read_path...]
+    effects: [effect.resource.read]
+  - id: file.sort
+    names: [sort, uniq]
+    dialects: [bash]
+    # uniq's second operand is an output file, so it takes one operand here.
+    per_name:
+      sort: {flags: "-n -r -u -h -f -V -b -d -g -M -s -z -c", values: {-k: text, -t: text}, operands: [read_path...]}
+      uniq: {flags: "-c -d -u -i", values: {-f: int, -s: int, -w: int}, operands: [read_path]}
+    effects: [effect.resource.read]
+  - id: file.sed_print
+    names: [sed]
+    dialects: [bash]
+    flags: -n
+    require_flags: [-n]
+    operands: [sed_print, read_path...]
+    min_operands: 1
+    effects: [effect.resource.read]
+  - id: file.tree
+    names: [tree]
+    dialects: [bash]
+    flags: -a -d -f -h -s -C -n -i --dirsfirst --gitignore
+    values: {-L: int, -I: text, -P: text}
+    operands: [read_path...]
+    effects: [effect.resource.read]
+  - id: file.json
+    names: [jq]
+    dialects: [bash]
+    # -f, -L and --rawfile are left out: jq can load modules from files.
+    flags: -r -c -e -s -n -S -M -C -a -j --raw-output --compact-output --slurp --null-input --sort-keys
+    operands: [jq_filter, read_path...]
+    min_operands: 1
+    effects: [effect.resource.read]
+
+  # -- PowerShell readers (Windows) ----------------------------------------
+  - id: ps.list
+    names: [get-childitem, gci, ls, dir]
+    dialects: [powershell]
+    builtin: true
+    style: powershell
+    flags: -recurse -force -file -directory -name
+    values: {-path: read_path, -literalpath: read_path, -filter: text, -include: text, -exclude: text, -depth: int}
+    operands: [read_path]
+    effects: [effect.resource.read]
+  - id: ps.read
+    names: [get-content, gc, cat, type]
+    dialects: [powershell]
+    builtin: true
+    style: powershell
+    flags: -raw
+    values: {-path: read_path, -literalpath: read_path, -totalcount: int, -head: int, -tail: int, -encoding: text}
+    operands: [read_path]
+    effects: [effect.resource.read]
+  - id: ps.search
+    names: [select-string, sls]
+    dialects: [powershell]
+    builtin: true
+    style: powershell
+    flags: -casesensitive -simplematch -list -quiet -notmatch
+    values: {-pattern: text, -path: read_path, -literalpath: read_path, -context: int}
+    operands: [text, read_path]
+    effects: [effect.resource.read]
+  - id: ps.shape
+    names: [select-object, select, measure-object, measure, sort-object, format-table, ft, format-list, fl, out-string, out-host]
+    dialects: [powershell]
+    builtin: true
+    style: powershell
+    flags: -line -word -character -descending -unique -autosize -wrap
+    values: {-first: int, -last: int, -skip: int, -property: text, -expandproperty: text}
+    operands: [text]
+    effects: [effect.process.output]
+  - id: ps.location
+    names: [get-location, gl, pwd]
+    dialects: [powershell]
+    builtin: true
+    effects: [effect.process.output]
+  - id: ps.chdir
+    names: [set-location, sl, chdir]
+    dialects: [powershell]
+    builtin: true
+    changes_directory: true
+    operands: [read_path]
+    min_operands: 1
+    effects: [effect.resource.read]
+  - id: ps.test_path
+    names: [test-path, resolve-path, get-item, gi]
+    dialects: [powershell]
+    builtin: true
+    style: powershell
+    values: {-path: read_path, -literalpath: read_path}
+    operands: [read_path]
+    effects: [effect.resource.read]
+
+  # -- changing files in the workspace -------------------------------------
+  - id: file.create
+    names: [mkdir, touch]
+    dialects: [bash]
+    per_name:
+      mkdir: {flags: "-p -v --parents"}
+      touch: {flags: "-c -a -m"}
+    operands: [write_path...]
+    min_operands: 1
+    effects: [effect.resource.write]
+  - id: file.tee
+    names: [tee]
+    dialects: [bash]
+    flags: -a
+    operands: [write_path...]
+    effects: [effect.resource.write]
+  - id: file.copy
+    names: [cp]
+    dialects: [bash]
+    # Files only.  A recursive copy can write through a link inside the
+    # destination, so it runs in the box.
+    flags: -p -f -n -v -u
+    operands: [read_path..., write_path]
+    into_last: true
+    min_operands: 2
+    effects: [effect.resource.read, effect.resource.write]
+  - id: file.move
+    names: [mv]
+    dialects: [bash]
+    flags: -f -n -v
+    operands: [write_path...]
+    into_last: true
+    min_operands: 2
+    effects: [effect.resource.write, effect.resource.delete]
+  - id: file.delete
+    names: [rm, rmdir]
+    dialects: [bash]
+    per_name:
+      rm: {flags: "-r -R -f -v -d --recursive --force"}
+      rmdir: {flags: "-p -v"}
+    operands: [write_path...]
+    min_operands: 1
+    effects: [effect.resource.delete]
+  - id: ps.create
+    names: [mkdir, md]
+    dialects: [powershell]
+    builtin: true
+    style: powershell
+    flags: -force
+    values: {-path: write_path}
+    operands: [write_path]
+    effects: [effect.resource.write]
+  - id: ps.delete
+    names: [remove-item, ri, rm, del, rd, rmdir]
+    dialects: [powershell]
+    builtin: true
+    style: powershell
+    flags: -recurse -force
+    values: {-path: write_path, -literalpath: write_path}
+    operands: [write_path]
+    effects: [effect.resource.delete]
+  - id: ps.copy
+    names: [copy-item, cp, copy]
+    dialects: [powershell]
+    builtin: true
+    style: powershell
+    flags: -force
+    values: {-path: read_path, -literalpath: read_path, -destination: write_path}
+    operands: [read_path, write_path]
+    into_last: true
+    effects: [effect.resource.read, effect.resource.write]
+
+  # -- git ------------------------------------------------------------------
+  # Commands that change the working tree (checkout, switch, merge, pull,
+  # reset, rebase, stash, apply) are left out on purpose: a commit can carry
+  # agent settings, so they run in the box, where those files are read-only.
+  - id: git
+    names: [git]
+    needs: [git_config_plain]
+    global_flags: --no-pager -P
+    global_values: {-C: chdir}
+    global_literals: [["-c", "core.hooksPath=/dev/null"]]
+    subcommands:
+      status:
+        flags: -s -b -u -uno -uall --short --branch --porcelain --ignored --show-stash
+        values: {--porcelain=: text, --untracked-files=: text}
+        operands: [read_path...]
+        effects: [effect.resource.read]
+      diff: &git_read
+        flags: >-
+          --stat --shortstat --numstat --name-only --name-status --cached --staged --check --color --no-color
+          --word-diff --summary --patch -p -w -b -M -C -R --minimal --no-ext-diff --no-textconv --oneline --graph --all
+          --decorate --no-decorate --merges --no-merges --first-parent --reverse --follow --abbrev-commit --full-index --raw --no-patch -s -q --quiet --no-renames --merge-base --date-order --topo-order --left-right --cherry-pick
+        values: {-n: int, -U: int, -S: text, -G: text, -L: text, --unified=: int, --max-count=: int, --since=: text, --until=: text, --after=: text, --before=: text, --author=: text, --grep=: text, --format=: text, --pretty=: text, --date=: text, --diff-filter=: text, --stat=: text, --color=: text, --abbrev=: int, --relative=: text, --decorate=: text, --skip=: int}
+        numeric_flag: true
+        operands: [rev_or_path...]
+        effects: [effect.resource.read]
+      log: *git_read
+      show: *git_read
+      shortlog:
+        flags: -s -n -e -sn -sne --all --no-merges
+        values: {--since=: text}
+        operands: [text...]
+        effects: [effect.resource.read]
+      blame:
+        flags: -w -s -e -C -M -l
+        values: {-L: text, --since=: text}
+        operands: [rev_or_path...]
+        effects: [effect.resource.read]
+      grep:
+        flags: -n -i -l -c -w -E -F -P -v -h -H -I -q --cached --untracked --name-only --line-number --ignore-case
+        values: {-e: text, -A: int, -B: int, -C: int}
+        operands: [rev_or_path...]
+        effects: [effect.resource.read]
+      rev-parse: {flags: "--show-toplevel --abbrev-ref --short --verify --is-inside-work-tree --git-dir --show-prefix --show-current -q --quiet", values: {--short=: int}, operands: [text...], effects: [effect.resource.read]}
+      rev-list: {flags: "--count --all --left-right --no-merges", values: {-n: int, --max-count=: int, --since=: text}, operands: [text...], effects: [effect.resource.read]}
+      merge-base: {flags: "--is-ancestor --all --fork-point", operands: [text...], effects: [effect.resource.read]}
+      ls-files: {flags: "-m -o -d -s -c -u -z --modified --others --deleted --cached --stage --exclude-standard --error-unmatch", operands: [text...], effects: [effect.resource.read]}
+      ls-tree: {flags: "-r -l -d -t --name-only --full-tree", operands: [text...], effects: [effect.resource.read]}
+      cat-file: {flags: "-t -s -p -e", operands: [text...], effects: [effect.resource.read]}
+      describe: {flags: "--tags --always --dirty --all --long --abbrev", values: {--abbrev=: int, --match=: text}, operands: [text...], effects: [effect.resource.read]}
+      check-ignore: {flags: "-v -q", operands: [text...], effects: [effect.resource.read]}
+      branch: {flags: "-a -r -v -vv --list --all --remotes --show-current --merged --no-merged --verbose", values: {--sort=: text, --format=: text, --contains=: text}, operands: [text...], effects: [effect.resource.read, effect.resource.write]}
+      tag: {flags: "-l --list -n", values: {--sort=: text, --points-at=: text}, operands: [text...], effects: [effect.resource.read, effect.resource.write]}
+      remote: {flags: "-v --verbose", max_operands: 0, effects: [effect.resource.read]}
+      reflog: {flags: "", values: {-n: int}, numeric_flag: true, max_operands: 0, effects: [effect.resource.read]}
+      add: {flags: "-A -u -v -f -N --all --update --intent-to-add", needs: [], operands: [read_path...], effects: [effect.resource.write]}
+      commit:
+        needs: [git_no_hooks]
+        flags: -a -q -v -s --all --amend --no-edit --allow-empty --quiet --signoff --no-verify -n
+        values: {-m: text, --message=: text, --message: text, -F: read_path, --author=: text, --date=: text, --fixup=: text}
+        require_any: [-m, --message, --message=, -F, --no-edit, --fixup=]
+        operands: [read_path...]
+        effects: [effect.resource.write]
+      fetch:
+        needs: [git_no_hooks]
+        flags: -p -t -q -v --all --prune --tags --no-tags --quiet --verbose --unshallow
+        values: {--depth=: int, --depth: int, --deepen=: int}
+        operands: [git_remote, refspec...]
+        effects: [effect.network.outbound, effect.resource.write]
+        network: configured_remote
+      push:
+        needs: [git_no_hooks]
+        flags: -u -q -v -n --set-upstream --force-with-lease --tags --follow-tags --dry-run --quiet --verbose --no-verify --porcelain
+        operands: [git_remote, refspec...]
+        effects: [effect.network.outbound]
+        network: configured_remote
+      ls-remote:
+        flags: --heads --tags -h -t --exit-code
+        operands: [git_remote, refspec...]
+        min_operands: 1
+        effects: [effect.network.outbound]
+        network: configured_remote
+      clone:
+        needs: []
+        flags: -q -v --quiet --single-branch --no-tags --bare
+        values: {--depth=: int, --depth: int, -b: text, --branch=: text, --branch: text}
+        operands: [clone_url, write_path]
+        min_operands: 2
+        effects: [effect.network.outbound, effect.resource.write]
+
+  # -- package managers: download only, no install scripts -----------------
+  - id: npm
+    names: [npm]
+    needs: [npm_config_plain]
+    box: network
+    subcommands:
+      ci: &npm_install
+        flags: --ignore-scripts --no-audit --no-fund --omit=dev --prefer-offline --silent --legacy-peer-deps -D --save-dev -E --save-exact --package-lock-only
+        require_flags: [--ignore-scripts]
+        values: {}
+        operands: [npm_package...]
+        effects: [effect.network.outbound, effect.resource.write]
+        network: ["registry.npmjs.org"]
+      install: *npm_install
+      i: *npm_install
+      view: {flags: "--json", operands: [npm_package, text...], min_operands: 1, effects: [effect.network.outbound], network: ["registry.npmjs.org"]}
+
+  # -- network, only to hosts the signed configuration names ----------------
+  - id: http.get
+    names: [curl]
+    dialects: [bash]
+    # No -d/-F/-T/-X/-H/-K: nothing is sent but the URL itself.  No -w: it can
+    # read and write files.
+    flags: -s -S -f -L -I -i -v --silent --show-error --fail --location --head --compressed -4 -6
+    values: {-o: write_path, --output: write_path, -m: int, --max-time: int, --retry: int, --connect-timeout: int}
+    operands: [url...]
+    min_operands: 1
+    effects: [effect.network.outbound]
+
+  # -- versions -------------------------------------------------------------
+  # Only tools whose --version cannot be redirected by a project file.  yarn
+  # (.yarnrc.yml yarnPath), cargo (rust-toolchain.toml path) and go (go.mod
+  # toolchain) can run project code even to print a version.
+  - id: tool.version
+    names: [git, node, python, python3, uv, gh, docker, java, bash, npm]
+    style: exact
+    exact: [["--version"], ["-version"], ["-V"], ["-v"]]
+    effects: [effect.process.output]

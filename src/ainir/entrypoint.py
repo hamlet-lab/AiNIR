@@ -4,10 +4,6 @@ from pathlib import Path
 import sys
 from typing import Sequence
 
-from .cli import main as cli_main
-from .demo_resources import materialized_public_demo
-
-
 def _has_examples_override(argv: Sequence[str]) -> bool:
     return any(
         item == "--examples-dir" or item.startswith("--examples-dir=")
@@ -21,9 +17,17 @@ def _repository_examples_available() -> bool:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(argv) if argv is not None else sys.argv[1:]
+    if args[:2] in (["shell", "hook"], ["shell", "run"]):
+        from .shell_gate.cli import fast_main
+
+        return fast_main(args)
+
+    from .cli import main as cli_main
+    from .demo_resources import materialized_public_demo
+
     if not args or args[0] != "demo":
         return cli_main(args)
-    if len(args) > 1 and args[1] == "mcp-attack":
+    if len(args) > 1 and args[1] in ("mcp-attack", "skill-attack"):
         return cli_main(args)
 
     if _has_examples_override(args) or _repository_examples_available():

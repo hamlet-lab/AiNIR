@@ -16,6 +16,7 @@ This directory is the **maintained documentation surface** for the public AiNIR 
 - [`mcp_tool_call_profile.md`](mcp_tool_call_profile.md) — bounded MCP `tools/call` preflight.
 - [`mcp_profile_authoring.md`](mcp_profile_authoring.md) — reviewed external MCP profile scaffolding.
 - [`mcp_proxy.md`](mcp_proxy.md) — `ainir mcp proxy`: put AiNIR in front of an MCP server by changing only the client's command.
+- [`shell_gate.md`](shell_gate.md) — `ainir shell`: judge a coding agent's shell commands before they run, and box what cannot be proven.
 - [`openai_function_tool_host_adapter.md`](openai_function_tool_host_adapter.md) — completed function-call binding without API calls or execution.
 - [`mcp_host_owned_adapter.md`](mcp_host_owned_adapter.md) — why final execution remains host-owned.
 - [`profile_authoring.md`](profile_authoring.md) / [`profile_conformance.md`](profile_conformance.md) — additive profile authoring and conformance.
