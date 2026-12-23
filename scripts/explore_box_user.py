@@ -344,12 +344,12 @@ print(json.dumps(out))''')
     users, auth = "S-1-5-32-545", "S-1-5-11"
     small = [everyone, restricted, users, wsid, account]
     outside = "".join(f"(XA;;CC;;;{x};(Not_Member_of {{SID(AU)}}))" for x in ("WD", "BU", "RC"))
-    inverse = f"O:SYG:SYD:(A;;CC;;;{account}){outside}S:(ML;;NW;;;S-1-16-0)"
+    inverse = f"O:SYG:SYD:(A;;CC;;;{account}){outside}"
+    naive = f"O:SYG:SYD:(A;;CC;;;{account})"
     variants = {
-        "small, inverse filter": (small, 7936, 0, inverse),
-        "no Everyone": ([restricted, users, wsid, account], 7936, 0, inverse),
-        "no RESTRICTED": ([everyone, users, wsid, account], 7936, 0, inverse),
-        "rpc filter": (small, 7936, 0, inverse),
+        "naive filter": (small, 7936, 0, naive),
+        "inverse filter": (small, 7936, 0, inverse),
+        "inverse and rpc filter": (small, 7936, 0, inverse),
         "root deny": (small, 7936, 0, inverse),
     }
     for title, (restrict, level, traverse, sddl) in variants.items():
@@ -359,7 +359,7 @@ print(json.dumps(out))''')
                 block_network(sddl, LAYERS)
             except OSError as exc:
                 print("FILTER", exc)
-        if title == "rpc filter":
+        if title == "inverse and rpc filter":
             block_names(inverse)
         if "root deny" in title:
             begun = time.time()
@@ -391,10 +391,12 @@ print(json.dumps(out))''')
 
         run("payload", PYTHON, "payload.py", str(home), str(ws), str(port), str(os.getpid()), timeout=150)
         connect = "import socket; s=socket.create_connection((__import__('sys').argv[1], int(__import__('sys').argv[2])), 4); print('CONNECTED')"
-        for label, sids in (("all but user", [x for x in restrict if x != account]), ("everyone", [everyone, users]), ("only everyone", [everyone]), ("only users", [users]), ("only restricted", [restricted]), ("restricted users", [restricted, users])):
+        for label, sids in (("all but user", [x for x in restrict if x != account]), ("everyone", [everyone, users])):
             inner = {"argv": [PYTHON, "-c", connect, "1.1.1.1", "443"], "restrict": sids, "level": 0, "traverse": 0, "own": [wsid, account], "env": env, "cwd": str(ws), "timeout": 20}
             (ws / "inner.json").write_text(json.dumps(inner))
             run("escape: " + label, PYTHON, "-I", os.path.join(SHARED, "explore_box_user.py"), "--runner", str(ws / "inner.json"))
+        for one in (everyone, users, restricted, account, wsid):
+            run("impersonate " + one, PYTHON, "-I", os.path.join(SHARED, "explore_box_user.py"), "--impersonate", one)
         run("host still online?", PYTHON, "-c", "print(1)")
         print("host connects:", socket.create_connection(("1.1.1.1", 443), 5) is not None)
         run("powershell", "powershell", "-NoProfile", "-Command", "Get-ChildItem | Select-Object -First 2 -ExpandProperty Name; $PSVersionTable.PSVersion.ToString()")
@@ -416,7 +418,32 @@ print(json.dumps(out))''')
     return 0
 
 
+def impersonate(text):
+    dec(a.DuplicateTokenEx, w.BOOL, H, D, P, c.c_int, c.c_int, c.POINTER(H))
+    dec(a.SetThreadToken, w.BOOL, P, H)
+    token, new, thread = H(), H(), H()
+    ok(a.OpenProcessToken(k.GetCurrentProcess(), 0xF01FF, c.byref(token)), "open")
+    ok(a.CreateRestrictedToken(token, 0, 0, None, 0, None, 1, (SA * 1)(SA(sid(text).value, 0)), c.byref(new)), "restrict")
+    ok(a.DuplicateTokenEx(new, 0xF01FF, None, 2, 2, c.byref(thread)), "duplicate")
+    warm = socket.socket()
+    warm.close()
+    ready = socket.socket()
+    ready.settimeout(4)
+    ok(a.SetThreadToken(None, thread), "impersonate")
+    for label, make in (("socket made before", lambda: ready), ("socket made after", socket.socket)):
+        try:
+            item = make()
+            item.settimeout(4)
+            item.connect(("1.1.1.1", 443))
+            print(label, "CONNECTED")
+        except OSError as exc:
+            print(label, exc)
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1] == "--impersonate":
+        raise SystemExit(impersonate(sys.argv[2]))
     if len(sys.argv) > 2 and sys.argv[1] == "--runner":
         try:
             raise SystemExit(runner(json.load(open(sys.argv[2], encoding="utf-8"))))
