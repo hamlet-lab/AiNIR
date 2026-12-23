@@ -4,10 +4,20 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 
 ## Unreleased
 
+Nothing yet.
+
+## 1.0.0rc5
+
+Fifth public release candidate. It fixes a hole in the shell gate's box. **If you use `ainir shell` from 1.0.0rc4, upgrade.** A workspace whose `.claude` is a normal folder was not affected.
+
 ### Fixed
 
 - Shell gate: if `.claude` or another protected settings path in the workspace is a symbolic link, a command in the box could replace the link with a folder of its own, and the agent would read its settings from there. The box now does not start and says which link to replace. Found by writing the box for Windows.
 - Shell gate: a `PATH` that contains the home folder itself made the box's self-check fail; that entry is now skipped.
+
+### Release boundary
+
+`1.0.0rc5` is a public release candidate. It is not v1.0 final. The boundary of 1.0.0rc4 below still applies, native Windows without a box included.
 
 ## 1.0.0rc4
 
