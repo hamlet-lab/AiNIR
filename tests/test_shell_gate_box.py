@@ -89,6 +89,18 @@ print("seen:", seen)
     listener.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows' DNS service answers for every account; docs/shell_gate.md says so")
+def test_the_box_cannot_look_up_names(world: GateWorld) -> None:
+    done = world.run(_hidden("""
+import socket
+try:
+    print(socket.getaddrinfo("example.com", 443)[0][4])
+except OSError:
+    print("no answer")
+"""))
+    assert done.stdout == "no answer\n", done.stderr
+
+
 def test_the_box_cannot_change_what_runs_outside_it(world: GateWorld) -> None:
     world.write("scripts/format.sh", "#!/bin/sh\n")
     settings = json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/format.sh"}]}]}})
@@ -145,8 +157,16 @@ def test_the_home_folder_on_path_stays_hidden(world: GateWorld, monkeypatch) -> 
     for folder in (world.home, world.home.parent, world.home / "bin"):
         folder.mkdir(exist_ok=True)
         monkeypatch.setenv("PATH", os.environ["PATH"] + os.pathsep + str(folder))
-    done = world.run(_hidden(f"open({str(world.home / '.ssh' / 'id_rsa')!r})"))
-    assert done.returncode == 1 and "Error" in done.stderr
+    # Reading, not existence: on macOS the box can see that a file is there.
+    source = f"""
+import os
+for action in (lambda: open({str(world.home / '.ssh' / 'id_rsa')!r}).read(), lambda: os.listdir({str(world.home / '.ssh')!r})):
+    try:
+        print(action())
+    except OSError:
+        print("hidden")
+"""
+    assert world.run(_hidden(source)).stdout == "hidden\nhidden\n"
 
 
 def test_a_ticket_runs_once_and_only_its_command(world: GateWorld, monkeypatch) -> None:
