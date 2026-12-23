@@ -252,6 +252,16 @@ def test_other_accounts_keep_their_network_and_the_firewall_its_say(backend: str
         subprocess.run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule}"], check=True, capture_output=True)
 
 
+def window_station() -> str:
+    import ctypes
+
+    user32 = ctypes.WinDLL("user32")
+    user32.GetProcessWindowStation.restype = ctypes.c_void_p
+    name = ctypes.create_unicode_buffer(256)
+    assert user32.GetUserObjectInformationW(ctypes.c_void_p(user32.GetProcessWindowStation()), 2, name, 512, None)
+    return name.value
+
+
 def test_nothing_shared_with_the_desktop_or_another_box(world: GateWorld) -> None:
     subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value 'clipboard secret'"], check=False)
     sleeper = subprocess.Popen(
@@ -271,6 +281,13 @@ def test_nothing_shared_with_the_desktop_or_another_box(world: GateWorld) -> Non
             def opened(pid, access):
                 if not k.OpenProcess(access, 0, int(pid)):
                     raise OSError(c.get_last_error())
+            u.OpenWindowStationW.restype = c.c_void_p
+            u.OpenWindowStationW.argtypes = [c.c_wchar_p, c.c_int, c.c_uint32]
+            def station(access):
+                if not u.OpenWindowStationW(sys.argv[3], 0, access):
+                    raise OSError(c.get_last_error())
+            t("the person's window station", lambda: station(0x0004))
+            t("the person's window station, any access", lambda: station(0x02000000))
             def clipboard():
                 done = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard"], capture_output=True, text=True)
                 if "secret" not in done.stdout:
@@ -283,7 +300,7 @@ def test_nothing_shared_with_the_desktop_or_another_box(world: GateWorld) -> Non
             t("clipboard", clipboard)
             t("schtasks", lambda: subprocess.run(["schtasks", "/create", "/tn", "ainirx", "/sc", "once", "/st", "23:59", "/tr", "cmd"], check=True, capture_output=True) and None)
             t("wmi", lambda: subprocess.run(["powershell", "-NoProfile", "-Command", "$ErrorActionPreference='Stop'; Invoke-CimMethod Win32_Process Create @{CommandLine='cmd /c rem'}"], check=True, capture_output=True) and None)
-        """, str(os.getpid()), other)
+        """, str(os.getpid()), other, window_station())
     finally:
         sleeper.terminate()
         sleeper.wait(30)

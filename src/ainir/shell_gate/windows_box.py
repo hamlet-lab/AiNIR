@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import ctypes as c
+import functools
 import hashlib
 import json
 import os
@@ -242,9 +243,22 @@ def identity(seed: str, *parts: str) -> str:
 # -- one run ----------------------------------------------------------------------
 
 
-def system_folders() -> list[str]:
-    found = [os.environ.get(name) for name in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")]
-    return [os.path.realpath(item) for item in found if item]
+@functools.lru_cache(maxsize=1)
+def system_folders() -> tuple[str, ...]:  # pragma: no cover - Windows only
+    """Windows and Program Files, from Windows itself and not from variables."""
+
+    import winreg
+
+    found = []
+    for path, names in (
+        (r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", ("SystemRoot",)),
+        (r"SOFTWARE\Microsoft\Windows\CurrentVersion", ("ProgramFilesDir", "ProgramFilesDir (x86)", "ProgramFilesDir (Arm)")),
+    ):
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            for name in names:
+                with contextlib.suppress(OSError):
+                    found.append(os.path.realpath(winreg.QueryValueEx(key, name)[0]))
+    return tuple(found)
 
 
 def _inside(path: str, folder: str) -> bool:
@@ -365,7 +379,7 @@ def start(
     status = base / "status"
     status.write_text("", encoding="utf-8")
     set_access(str(status), {access.group: [("A", "", MODIFY)]})
-    spec = {"argv": list(argv), "cwd": cwd, "environment": dict(environment), "identities": [*access.identities, own]}
+    spec = {"argv": list(argv), "cwd": cwd, "environment": dict(environment), "identities": [*access.identities, own], "group": access.group}
     (base / "run.json").write_text(json.dumps(spec), encoding="utf-8")
     shutil.copyfile(windows_runner.__file__, base / "runner.py")
     for name in ("run.json", "runner.py"):

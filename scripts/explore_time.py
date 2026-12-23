@@ -18,4 +18,11 @@ b.set_access = timed
 for i in range(3):
     t = time.time()
     print(box.probe(Path(tempfile.mkdtemp())), "PROBE", round(time.time() - t, 2), flush=True)
+from ainir.shell_gate.box import Box
+import subprocess, sys
+w = Path(tempfile.mkdtemp())
+for cmd in ("echo $PATH", "ls -la /; ls -la /mingw64/ /mingw64/bin | head -20", "type git; git --version; /mingw64/bin/git.exe --version; cmd //c 'where git'"):
+    print("BASH", cmd, flush=True)
+    with Box(workspace=str(w), cwd=str(w), gate_dir=str(w / "g")) as x, tempfile.TemporaryFile() as out:
+        print(x.run(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=out)); out.seek(0); print(out.read().decode(errors="replace")[:3000], flush=True)
 print("TOOLS", box.toolchain_folders(os.environ, os.path.expanduser("~"), "C:\\none"))

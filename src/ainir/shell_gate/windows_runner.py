@@ -9,9 +9,10 @@ gives up what that account may still do, starts the command and waits:
   workspace's box is as closed as the home folder;
 * its integrity level is below that of ordinary programs, so nothing on the
   machine is writable unless the gate labelled it for the box;
-* what it creates in memory (processes, pipes) is open to its own logon only,
-  so two boxes cannot take over each other's processes;
-* it gets a window station of its own, which has its own clipboard.
+* what it creates in memory (processes, pipes) is open to its own run only, so
+  two boxes cannot take over each other's processes;
+* it gets a window station of its own, which has its own clipboard, and no way
+  to the person's.
 
 This file imports nothing from AiNIR, because the box account may not read
 AiNIR's folder.
@@ -124,42 +125,45 @@ class Api:  # pragma: no cover - Windows only
         return value, size.value
 
 
-def _private(logon: str) -> str:
-    """For what a box keeps in memory.  OW: the account owns every box's
-    processes, and an owner could otherwise give itself any right to them."""
+def private_to(group: str, own: str) -> str:
+    """Who may touch what a box keeps in memory: a token needs the group on
+    its ordinary side and this run's own identity on its restricted side, and
+    only this run has both.  OW: the account owns every box's processes, and
+    an owner could otherwise give itself any right to them."""
 
-    return f"D:(A;;GA;;;SY)(A;;GA;;;{logon})(A;;RC;;;OW)"
+    return f"D:(A;;GA;;;SY)(A;;GA;;;{group})(A;;GA;;;{own})(A;;RC;;;OW)"
 
 
-def _box_token(api: Api, identities: list[str]) -> tuple[Any, str]:  # pragma: no cover - Windows only
+def _box_token(api: Api, identities: list[str], private: str) -> Any:  # pragma: no cover - Windows only
     token = api.own_token(0xF01FF)
     account = api.token_sid(token, 1, 0)
-    logon = api.token_sid(token, 28, 8)
     # Windows' own files are open to Everyone or Users, reading the registry
-    # to RESTRICTED, the desktop below to the logon, and the pipes Git Bash
-    # makes for itself to the account.  No workspace names the account.
-    names = [logon, EVERYONE, USERS, RESTRICTED, account, *identities]
+    # to RESTRICTED, and the pipes Git Bash makes for itself to the account.
+    # No workspace names the account.  The logon is left out on purpose:
+    # Windows gives a process started this way the logon identity of the
+    # person's own session, which opens their desktop and clipboard.
+    names = [EVERYONE, USERS, RESTRICTED, account, *identities]
     limits = (SidAndAttributes * len(names))(*[SidAndAttributes(api.sid(name), 0) for name in names])
     box = _H()
     # 1: drop every privilege except being allowed to walk through folders.
     check(api.a.CreateRestrictedToken(token, 1, 0, None, 0, None, len(names), limits, c.byref(box)), "CreateRestrictedToken")
     level = SidAndAttributes(api.sid(f"S-1-16-{INTEGRITY_LEVEL}"), 0x20)
     check(api.a.SetTokenInformation(box, 25, c.byref(level), c.sizeof(level)), "lowering the integrity level")
-    descriptor, _ = api.descriptor(_private(logon))
+    descriptor, _ = api.descriptor(private)
     present, defaulted, entries = c.c_int(), c.c_int(), _P()
     check(api.a.GetSecurityDescriptorDacl(descriptor, c.byref(present), c.byref(entries), c.byref(defaulted)), "GetSecurityDescriptorDacl")
     default = _P(entries.value)
     check(api.a.SetTokenInformation(box, 6, c.byref(default), c.sizeof(default)), "setting the default access list")
-    return box, logon
+    return box
 
 
-def _own_desktop(api: Api, logon: str) -> str:  # pragma: no cover - Windows only
+def _own_desktop(api: Api, private: str) -> str:  # pragma: no cover - Windows only
     u = c.WinDLL("user32", use_last_error=True)
     declare(u.CreateWindowStationW, _H, _S, _D, _D, _P)
     declare(u.SetProcessWindowStation, c.c_int, _H)
     declare(u.CreateDesktopW, _H, _S, _P, _P, _D, _D, _P)
     declare(u.GetUserObjectInformationW, c.c_int, _H, c.c_int, _P, _D, _P)
-    descriptor, _ = api.descriptor(f"D:(A;;GA;;;SY)(A;;GA;;;{logon})S:(ML;;NW;;;S-1-16-{INTEGRITY_LEVEL})")
+    descriptor, _ = api.descriptor(f"{private}S:(ML;;NW;;;S-1-16-{INTEGRITY_LEVEL})")
     attributes = SecurityAttributes(c.sizeof(SecurityAttributes), descriptor, 0)
     station = check(u.CreateWindowStationW(None, 0, 0x02000000, c.byref(attributes)), "CreateWindowStation")
     name = c.create_unicode_buffer(256)
@@ -177,19 +181,20 @@ def main(folder: str) -> int:  # pragma: no cover - Windows only
                 spec = json.load(handle)
             api = Api()
             api.k.SetErrorMode(0x8003)
-            box, logon = _box_token(api, spec["identities"])
+            private = private_to(spec["group"], spec["identities"][-1])
+            box = _box_token(api, spec["identities"], private)
             startup, started = StartupInfo(), ProcessInformation()
             startup.cb = c.sizeof(startup)
-            startup.desktop = _own_desktop(api, logon)
+            startup.desktop = _own_desktop(api, private)
             startup.flags = 0x100
             startup.stdin, startup.stdout, startup.stderr = (api.k.GetStdHandle(number & 0xFFFFFFFF) for number in (-10, -11, -12))
             for item in {startup.stdin, startup.stdout, startup.stderr}:
                 api.k.SetHandleInformation(item, 1, 1)
-            private = SecurityAttributes(c.sizeof(SecurityAttributes), api.descriptor(_private(logon))[0], 0)
+            rights = SecurityAttributes(c.sizeof(SecurityAttributes), api.descriptor(private)[0], 0)
             line = c.create_unicode_buffer(subprocess.list2cmdline(spec["argv"]))
             check(
                 api.a.CreateProcessAsUserW(
-                    box, spec["argv"][0], line, c.byref(private), c.byref(private), 1, 0x400 | 0x08000000, environment_block(spec["environment"]), spec["cwd"], c.byref(startup), c.byref(started),
+                    box, spec["argv"][0], line, c.byref(rights), c.byref(rights), 1, 0x400 | 0x08000000, environment_block(spec["environment"]), spec["cwd"], c.byref(startup), c.byref(started),
                 ),
                 "starting the command",
             )
