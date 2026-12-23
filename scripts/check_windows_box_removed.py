@@ -15,6 +15,10 @@ from ainir.shell_gate.box import find_backend  # noqa: E402
 from ainir.winacl import current_user_sid  # noqa: E402
 
 
+# Windows lets every program write here, so setup closes it to the box.
+SHARED = os.path.join(os.environ["ProgramData"], "Microsoft", "DeviceSync")
+
+
 def filters() -> str:
     with tempfile.TemporaryDirectory() as folder:
         target = Path(folder) / "filters.xml"
@@ -22,7 +26,7 @@ def filters() -> str:
         return target.read_text(encoding="utf-8", errors="replace")
 
 
-def look() -> dict[str, bool]:
+def look(sid: str) -> dict[str, bool]:
     names = box.names_for(current_user_sid())
     root = os.environ["SystemDrive"] + "\\"
     listing = subprocess.run(["icacls", root], check=True, capture_output=True, text=True).stdout
@@ -30,14 +34,16 @@ def look() -> dict[str, bool]:
         "accounts": any(box.account_sid(name) for name in names.values()),
         "filter": "AiNIR box" in filters(),
         "hidden drive": names["group"] in listing,
+        "closed folder": bool(sid) and sid in box.api().security_text(SHARED, 4),
         "state": find_backend()[0] is not None,
     }
 
 
 def main() -> int:
-    before = look()
+    sid = box.account_sid(box.names_for(current_user_sid())["group"]) or ""
+    before = look(sid)
     done = subprocess.run([sys.executable, "-m", "ainir", "shell", "box-setup", "--remove"])
-    after = look()
+    after = look(sid)
     print("before:", before)
     print("after: ", after)
     return 0 if done.returncode == 0 and all(before.values()) and not any(after.values()) else 1

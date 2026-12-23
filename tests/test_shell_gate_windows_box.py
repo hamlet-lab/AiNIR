@@ -21,6 +21,7 @@ import pytest
 
 from ainir.shell_gate import windows_box
 from ainir.shell_gate.box import Box
+from ainir.shell_gate.windows_runner import is_low
 from support.shell_gate_world import SKILL, GateWorld, box_available
 
 windows = pytest.mark.skipif(os.name != "nt", reason="the box account exists only on Windows")
@@ -33,6 +34,11 @@ def test_editing_an_access_list() -> None:
     # Refusals first, inherited entries last, other people's entries kept.
     assert changed == ["(D;;0xd0156;;;S-1-5-21-8)", "(A;OICI;0x1301bf;;;S-1-5-21-9)", "(XA;;FA;;;WD;(a == (b)))", "(A;OICIID;FA;;;SY)"]
     assert windows_box.edit_entries(changed, {"S-1-5-21-8": []})[0].startswith("(A;")
+
+
+def test_which_labels_let_the_box_write() -> None:
+    assert is_low("S:(ML;OICI;NW;;;LW)") and is_low("S:AI(ML;OICIIOID;NW;;;S-1-16-0)")
+    assert not is_low("") and not is_low("S:(ML;;NW;;;ME)") and not is_low("S:(ML;OICI;NW;;;S-1-16-7936)")
 
 
 def test_identities_differ_by_folder_and_computer() -> None:
@@ -123,6 +129,40 @@ def test_files_outside_the_workspace(world: GateWorld, tmp_path: Path) -> None:
         "other workspace": False, "list home": False, "real home": False, "state": False, "write programdata": False, "write public": False,
         "make in drive": False, "admin share": False, "own files": True, "own access": False,
     }
+
+
+def test_nothing_is_left_for_the_next_box(world: GateWorld) -> None:
+    """Every folder the box can see outside its workspace, tried one by one."""
+
+    found = ask(world, """
+        b = c.create_unicode_buffer(300)
+        c.windll.shell32.SHGetFolderPathW(None, 0x28, None, 0, b)
+        assert os.path.isdir(os.path.join(b.value, "AppData", "LocalLow")), b.value
+        windows, data = os.environ["SystemRoot"], os.environ["ProgramData"]
+        tried, open_to_it = 0, []
+        for top in (b.value, data, os.environ["PUBLIC"], os.path.join(windows, "Temp"), os.path.join(windows, "Tasks"), os.path.join(windows, "System32", "spool"), os.path.join(windows, "tracing")):
+            for folder, _, _ in os.walk(top):
+                tried += 1
+                try:
+                    open(os.path.join(folder, "ainir-left"), "w").close()
+                    open_to_it.append(folder)
+                except OSError:
+                    pass
+        print("tried", tried, open_to_it, file=sys.stderr)
+        t("tried", lambda: None if tried > 100 else 1 / 0)
+        t("left", lambda: None if open_to_it else 1 / 0)
+        import winreg
+        def registry():
+            for name in ("Environment", "Software", r"Software\\AppDataLow", "Console"):
+                try:
+                    winreg.SetValueEx(winreg.OpenKey(winreg.HKEY_CURRENT_USER, name, 0, winreg.KEY_SET_VALUE), "ainir", 0, 1, "x")
+                except OSError:
+                    continue
+                return
+            raise OSError
+        t("registry", registry)
+    """)
+    assert found == {"tried": True, "left": False, "registry": False}
 
 
 def test_a_folder_on_the_drive_that_windows_shows_to_everyone(world: GateWorld) -> None:

@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        who: [quick]
+        who: [administrator, person]
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
@@ -27,19 +27,19 @@ jobs:
         run: python -u -m ainir shell box-setup
       - if: matrix.who == 'administrator'
         run: |
-          true
+          python -m pytest -q -p no:cacheprovider -rs --durations=6 tests/test_shell_gate_windows_box.py tests/test_shell_gate_box.py
         env:
           AINIR_REQUIRE_BOX: '1'
       - if: matrix.who == 'person'
         run: python -u scripts/check_windows_box_standard_user.py
-      - run: python -u scripts/explore_time.py
+      - run: python -m ainir demo skill-attack
         if: ${{ !cancelled() && matrix.who == 'administrator' }}
       - if: ${{ !cancelled() && matrix.who == 'administrator' }}
         run: python -u scripts/check_windows_box_removed.py
       - if: matrix.who == 'quick'
         run: |
           python -c "import sys; from pathlib import Path; from ainir.shell_gate import windows_box as b; b.hide_drive = lambda *a: None; r = b.make_request([str(Path(b.base_python()).parent)]); b.apply_request(r); b.finish_request(r)"
+          python -m pytest -q -p no:cacheprovider -rs --durations=6 tests/test_shell_gate_windows_box.py tests/test_shell_gate_box.py
           true
-          python scripts/explore_time.py
         env:
           AINIR_REQUIRE_BOX: '1'

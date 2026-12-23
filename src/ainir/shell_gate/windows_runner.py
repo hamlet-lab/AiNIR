@@ -8,7 +8,9 @@ gives up what that account may still do, starts the command and waits:
   one of the run's own identities (a restricted token), so another
   workspace's box is as closed as the home folder;
 * its integrity level is below that of ordinary programs, so nothing on the
-  machine is writable unless the gate labelled it for the box;
+  machine is writable unless the gate labelled it for the box.  Windows keeps
+  a few folders open to even less (``LocalLow``); setup closes them on the
+  drives, and this file in the account's own profile;
 * what it creates in memory (processes, pipes) is open to its own run only, so
   two boxes cannot take over each other's processes;
 * it gets a window station of its own, which has its own clipboard, and no way
@@ -22,9 +24,10 @@ from __future__ import annotations
 import ctypes as c
 import json
 import os
+import re
 import subprocess
 import sys
-from typing import Any
+from typing import Any, Iterator
 
 INTEGRITY_LEVEL = 7936  # between Low (4096) and Medium (8192)
 EVERYONE, USERS, RESTRICTED = "S-1-1-0", "S-1-5-32-545", "S-1-5-12"
@@ -82,6 +85,10 @@ class Api:  # pragma: no cover - Windows only
         declare(a.CreateProcessAsUserW, c.c_int, _H, _S, _P, _P, _P, c.c_int, _D, _P, _S, _P, _P)
         declare(a.ConvertStringSecurityDescriptorToSecurityDescriptorW, c.c_int, _S, _D, PP, PD)
         declare(a.GetSecurityDescriptorDacl, c.c_int, _P, c.POINTER(c.c_int), PP, c.POINTER(c.c_int))
+        declare(a.GetSecurityDescriptorSacl, c.c_int, _P, c.POINTER(c.c_int), PP, c.POINTER(c.c_int))
+        declare(a.ConvertSecurityDescriptorToStringSecurityDescriptorW, c.c_int, _P, _D, _D, PP, PD)
+        declare(a.GetNamedSecurityInfoW, _D, _S, c.c_int, _D, PP, PP, PP, PP, PP)
+        declare(a.SetNamedSecurityInfoW, _D, _S, c.c_int, _D, _P, _P, _P, _P)
         declare(k.GetCurrentProcess, _H)
         declare(k.LocalFree, _P, _P)
         declare(k.WaitForSingleObject, _D, _H, _D)
@@ -125,6 +132,51 @@ class Api:  # pragma: no cover - Windows only
         return value, size.value
 
 
+    def security_text(self, path: str, what: int) -> str:
+        """The access list (4) or integrity label (0x10) of a file as text."""
+
+        descriptor, text = _P(), _P()
+        status = self.a.GetNamedSecurityInfoW(path, 1, what, None, None, None, None, c.byref(descriptor))
+        if status:
+            raise OSError(status, f"cannot read who may open {path} (error {status})")
+        try:
+            check(self.a.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, what, c.byref(text), None), f"reading the access list of {path}")
+            try:
+                return c.wstring_at(text)
+            finally:
+                self.k.LocalFree(text)
+        finally:
+            self.k.LocalFree(descriptor)
+
+    def low_folders(self, top: str) -> Iterator[str]:
+        """Folders under ``top`` that Windows lets programs below the box
+        write to.  Links are not followed."""
+
+        waiting = [top]
+        while waiting:
+            folder = waiting.pop()
+            try:
+                if is_low(self.security_text(folder, 0x10)):
+                    yield folder
+                with os.scandir(folder) as found:
+                    for item in found:
+                        if item.is_dir(follow_symlinks=False) and not item.stat(follow_symlinks=False).st_file_attributes & 0x400:  # type: ignore[attr-defined]
+                            waiting.append(item.path)
+            except OSError:
+                continue  # closed to an administrator, or gone
+
+
+def is_low(label: str) -> bool:
+    """Whether a label (``S:(ML;OICI;NW;;;LW)``) lets the box write, other
+    than the gate's own."""
+
+    for name in re.findall(r"\(ML;[^;]*;[^;]*;;;([^)]+)\)", label):
+        level = 4096 if name == "LW" else int(name.rpartition("-")[2]) if name.startswith("S-1-16-") else INTEGRITY_LEVEL + 1
+        if level < INTEGRITY_LEVEL:
+            return True
+    return False
+
+
 def private_to(group: str, own: str) -> str:
     """Who may touch what a box keeps in memory: a token needs the group on
     its ordinary side and this run's own identity on its restricted side, and
@@ -155,6 +207,24 @@ def _box_token(api: Api, identities: list[str], private: str) -> Any:  # pragma:
     default = _P(entries.value)
     check(api.a.SetTokenInformation(box, 6, c.byref(default), c.sizeof(default)), "setting the default access list")
     return box
+
+
+def _close_profile(api: Api) -> None:  # pragma: no cover - Windows only
+    """Nothing a run writes may wait for the next one in the account's own
+    profile, so its ``LocalLow`` gets the ordinary label."""
+
+    descriptor, _ = api.descriptor("S:(ML;OICI;NW;;;ME)")
+    present, defaulted, label = c.c_int(), c.c_int(), _P()
+    check(api.a.GetSecurityDescriptorSacl(descriptor, c.byref(present), c.byref(label), c.byref(defaulted)), "GetSecurityDescriptorSacl")
+    # Its real profile, not the empty one in the command's variables.
+    profile = c.WinDLL("userenv", use_last_error=True).GetUserProfileDirectoryW
+    declare(profile, c.c_int, _H, _P, _P)
+    home, size = c.create_unicode_buffer(1024), _D(1024)
+    check(profile(api.own_token(8), home, c.byref(size)), "finding the account's profile")
+    for folder in list(api.low_folders(home.value)):
+        status = api.a.SetNamedSecurityInfoW(folder, 1, 0x10, None, None, None, label)
+        if status:
+            raise OSError(status, f"cannot close {folder} (error {status})")
 
 
 def _own_desktop(api: Api, private: str) -> str:  # pragma: no cover - Windows only
@@ -211,6 +281,7 @@ def main(folder: str) -> int:  # pragma: no cover - Windows only
                 spec = json.load(handle)
             api = Api()
             api.k.SetErrorMode(0x8003)
+            _close_profile(api)
             private = private_to(spec["group"], spec["identities"][-1])
             box = _box_token(api, spec["identities"], private)
             names = _own_names(api, spec["shared_names"], private)  # gone when this process is

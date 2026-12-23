@@ -83,11 +83,7 @@ def _extend(it: Any) -> None:  # pragma: no cover - Windows only
     a, k = it.a, it.k
     it.n = n = c.WinDLL("netapi32")
     it.crypt = crypt = c.WinDLL("crypt32", use_last_error=True)
-    declare(a.GetNamedSecurityInfoW, D, S, I, D, PP, PP, PP, PP, PP)
-    declare(a.SetNamedSecurityInfoW, D, S, I, D, P, P, P, P)
     declare(a.SetFileSecurityW, I, S, D, P)
-    declare(a.ConvertSecurityDescriptorToStringSecurityDescriptorW, I, P, D, D, PP, PD)
-    declare(a.GetSecurityDescriptorSacl, I, P, c.POINTER(I), PP, c.POINTER(I))
     declare(a.LookupAccountNameW, I, S, S, P, PD, P, PD, PD)
     declare(a.CreateProcessWithLogonW, I, S, S, S, D, S, P, D, P, S, P, P)
     declare(a.LsaOpenPolicy, D, P, P, D, PP)
@@ -158,21 +154,6 @@ def _pairs(flags: str) -> list[str]:
     return [flags[index:index + 2] for index in range(0, len(flags), 2)]
 
 
-def _security_text(path: str, what: int) -> str:  # pragma: no cover - Windows only
-    it, descriptor, text = api(), c.c_void_p(), c.c_void_p()
-    status = it.a.GetNamedSecurityInfoW(path, 1, what, None, None, None, None, c.byref(descriptor))
-    if status:
-        raise WindowsBoxError(status, f"cannot read who may open {path} (error {status})")
-    try:
-        check(it.a.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, what, c.byref(text), None), f"reading the access list of {path}")
-        try:
-            return c.wstring_at(text)
-        finally:
-            it.k.LocalFree(text)
-    finally:
-        it.k.LocalFree(descriptor)
-
-
 def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], *, label: bool = False, below: bool = True) -> bool:  # pragma: no cover - Windows only
     """Give ``path`` exactly these own entries for these SIDs, and with
     ``label`` the box's integrity level.  ``below`` passes inheritable entries
@@ -180,10 +161,10 @@ def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], 
     Returns whether anything had to change."""
 
     it = api()
-    flags, entries = split_entries(_security_text(path, 4))
+    flags, entries = split_entries(api().security_text(path, 4))
     changed = edit_entries(entries, wanted)
     mark = f"(ML;OICI;NW;;;S-1-16-{INTEGRITY_LEVEL})"
-    label = label and mark not in _security_text(path, 0x10)
+    label = label and mark not in api().security_text(path, 0x10)
     if [item.lower() for item in changed] == [item.lower() for item in entries] and not label:
         return False
     if not below:
@@ -307,7 +288,7 @@ class Access:  # pragma: no cover - Windows only
             parent = os.path.dirname(parent)
 
     def _has_own(self, path: str) -> bool:
-        _, entries = split_entries(_security_text(path, 4))
+        _, entries = split_entries(api().security_text(path, 4))
         return any(item.endswith(f";{self.common})") for item in entries)
 
     def keep(self, path: str) -> None:
@@ -324,7 +305,7 @@ class Access:  # pragma: no cover - Windows only
         """Keep what the group was given here itself, for example because the
         folder is a workspace too."""
 
-        _, entries = split_entries(_security_text(path, 4))
+        _, entries = split_entries(api().security_text(path, 4))
         found = []
         for item in entries:
             kind, flags, mask, _, _, sid = item[1:-1].split(";")[:6]
@@ -735,6 +716,9 @@ def apply_request(path: Path, say: Any = print) -> None:  # pragma: no cover - W
             continue
         say(f"hiding {root} from the box (Windows does this file by file, so it can take minutes)")
         hide_drive(root, str(sids["group"]))
+        say(f"looking for folders on {root} that Windows lets every program write to")
+        for folder in close_folders(root, str(sids["group"])):
+            say(f"  {folder}")
 
 
 def _account(name: str, password: str, group: str) -> None:  # pragma: no cover - Windows only
@@ -826,12 +810,35 @@ def hide_drive(root: str, group_sid: str) -> None:  # pragma: no cover - Windows
     entries come before inherited ones."""
 
     icacls = os.path.join(os.environ["SystemRoot"], "System32", "icacls.exe")
-    _, entries = split_entries(_security_text(root, 4))
+    _, entries = split_entries(api().security_text(root, 4))
     if any(item.startswith("(D;") and item.endswith(f";{group_sid})") for item in entries):
         return
     done = subprocess.run([icacls, root, "/deny", f"*{group_sid}:(OI)(CI)(IO)(F)", "/C", "/Q"], capture_output=True, text=True)
     if done.returncode not in (0, 5):  # 5: some single files refused
         raise WindowsBoxError(f"cannot hide {root}: {(done.stderr or done.stdout).strip()[-300:]}")
+
+
+def close_folders(root: str, group_sid: str, *, undo: bool = False) -> Iterator[str]:  # pragma: no cover - Windows only
+    """A few folders carry a label that lets programs below the box write, and
+    grant it to everyone (``ProgramData\\Microsoft\\DeviceSync``).  A command
+    could leave something there for the next box or for you.  Refuse the group
+    in each, wherever it is.  What only its owner may open needs nothing."""
+
+    refusal = [] if undo else [("D", "OICI", CHANGE)]
+    for folder in api().low_folders(root):
+        _, entries = split_entries(api().security_text(folder, 4))
+        granted = any(item.startswith("(A;") and item[:-1].rpartition(";")[2] in _EVERY_BOX_HAS for item in entries)
+        if not granted and group_sid not in "".join(entries):
+            continue
+        try:
+            if set_access(folder, {group_sid: refusal}):
+                yield folder
+        except OSError as exc:
+            yield f"{folder}: {exc}"
+
+
+# Everyone, Users and RESTRICTED: what the box may use besides its own identities.
+_EVERY_BOX_HAS = ("WD", "BU", "RC")
 
 
 def remove(user_sid: str, say: Any = print) -> None:  # pragma: no cover - Windows only
@@ -844,6 +851,8 @@ def remove(user_sid: str, say: Any = print) -> None:  # pragma: no cover - Windo
         for root, _ in fixed_drives():
             say(f"showing {root} again")
             subprocess.run([icacls, root, "/remove:d", f"*{group}", "/C", "/Q"], capture_output=True)
+            for _folder in close_folders(root, group, undo=True):
+                pass
     if offline:
         unblock_network(offline)
     profile = c.WinDLL("userenv", use_last_error=True)
