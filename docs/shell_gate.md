@@ -103,7 +103,7 @@ Windows has no program like bubblewrap. What it enforces for every process is th
 
 - two local accounts with random passwords that only your Windows account can decrypt. They cannot sign in over the network, as a service or as a task, and do not show on the sign-in screen. One is for the box, the other only for network tasks you signed;
 - a filter in Windows' own firewall engine that blocks every connection and every open port of the first account. It names the account, not a program, and a process cannot give up its account;
-- an entry on each fixed drive that hides it from both accounts. Windows writes it to every file that inherits from the drive's root, which can take minutes on a full drive.
+- an entry on each fixed drive that hides it from both accounts. Windows writes it to every file that inherits from the drive's root; on GitHub's well-filled Windows machines all of setup took 5 to 10 minutes. Setup also closes to them the few folders that Windows lets every program write to, and lists them, so that a run cannot leave something there for the next.
 
 If someone else is the administrator, `ainir shell box-setup --request` writes a request file and shows what they run and what you run afterwards.
 
@@ -111,11 +111,11 @@ For each run the gate then opens your workspace to that run only, with entries i
 
 What is different from Linux and macOS:
 
-- **Name lookups still work.** Windows' DNS service answers for every account, and Windows offers no way to refuse it to one. A program in the box cannot connect to anything, but it can ask for a made-up name and so send small pieces of what it can read, which is your workspace, to whoever runs that name's server. Your home folder is out of its reach. WSL2 has no such gap.
+- **Name lookups still work.** Windows' DNS service answers for every account, and we found no way to refuse it to one. A program in the box cannot connect to anything, but it can ask for a made-up name and so send small pieces of what it can read, which is your workspace, to whoever runs that name's server. Your home folder is out of its reach. WSL2 has no such gap.
 - **No servers in the box.** The filter also blocks connections inside the box. Tests that start a server on localhost fail there, and so does Python's `asyncio`, which opens such a connection to itself. Run them outside, or sign them as a network task.
 - **Drives without access lists.** The box can read what is on a FAT or exFAT drive, or on a drive added after setup. Run setup again for a new fixed drive.
 - **Approved skills run from their own folder**, checked just before they start, as on macOS.
-- **Two boxes at the same time** cannot open each other's workspace or processes, but both run as the same account, so one could disturb the Git Bash programs of the other.
+- **Folders a program opens to everyone later.** Setup closes what it finds that day. If you install something that lets every program write to a folder of its own, run setup again.
 - The first run in a workspace takes longer, because Windows writes the entries file by file.
 
 ## Why not a list of dangerous commands
