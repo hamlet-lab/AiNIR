@@ -4,7 +4,10 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- Shell gate: if `.claude` or another protected settings path in the workspace is a symbolic link, a command in the box could replace the link with a folder of its own, and the agent would read its settings from there. The box now does not start and says which link to replace. Found by writing the box for Windows.
+- Shell gate: a `PATH` that contains the home folder itself made the box's self-check fail; that entry is now skipped.
 
 ## 1.0.0rc4
 
