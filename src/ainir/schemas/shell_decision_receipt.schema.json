@@ -1,0 +1,347 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AiNIR Shell Decision Receipt",
+  "description": "One line of the shell gate's hash-chained log: a coding agent's command, the facts, policy and contract hash its verdict rests on, and the verdict. Contains the command as typed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "version",
+    "receipt_id",
+    "sequence",
+    "issued_at",
+    "request",
+    "gate_config",
+    "policy",
+    "facts",
+    "assessment",
+    "previous_receipt_sha256",
+    "production_runtime_ready",
+    "receipt_sha256",
+    "signature"
+  ],
+  "properties": {
+    "kind": {
+      "const": "AiNIRShellDecisionReceipt"
+    },
+    "version": {
+      "const": "ainir.shell-decision-receipt.v1"
+    },
+    "receipt_id": {
+      "type": "string",
+      "pattern": "^ainir\\.shell\\.receipt\\.[0-9a-f]{20}$"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "issued_at": {
+      "type": "string"
+    },
+    "previous_receipt_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "production_runtime_ready": {
+      "const": false
+    },
+    "receipt_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scheme",
+        "algorithm",
+        "key_id",
+        "public_key",
+        "artifact_kind",
+        "signed_sha256",
+        "signature"
+      ],
+      "properties": {
+        "scheme": {
+          "const": "ainir.signature.ed25519.v1"
+        },
+        "algorithm": {
+          "const": "ed25519"
+        },
+        "key_id": {
+          "type": "string",
+          "pattern": "^ed25519:[0-9a-f]{32}$"
+        },
+        "public_key": {
+          "type": "string"
+        },
+        "artifact_kind": {
+          "type": "string"
+        },
+        "signed_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "signature": {
+          "type": "string"
+        }
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "cwd",
+        "dialect",
+        "can_rewrite",
+        "workspace",
+        "scratch",
+        "origin"
+      ],
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "dialect": {
+          "enum": [
+            "bash",
+            "powershell"
+          ]
+        },
+        "can_rewrite": {
+          "type": "boolean"
+        },
+        "workspace": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scratch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "type": "object"
+        }
+      }
+    },
+    "gate_config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "config_id",
+        "config_sha256",
+        "signed_by"
+      ],
+      "properties": {
+        "config_id": {
+          "type": "string"
+        },
+        "config_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "signed_by": {
+          "type": "string"
+        }
+      }
+    },
+    "policy": {
+      "type": "object"
+    },
+    "facts": {
+      "type": "object",
+      "description": "What the gate observed, keyed by question. Replay answers from here only."
+    },
+    "assessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "verdict",
+        "reasons",
+        "effects",
+        "steps",
+        "box",
+        "contracts_sha256",
+        "policy_sha256",
+        "assessment_sha256"
+      ],
+      "properties": {
+        "version": {
+          "const": "ainir.shell-assessment.v1"
+        },
+        "verdict": {
+          "enum": [
+            "passed",
+            "isolated",
+            "refused"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "detail"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "effects": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^effect\\."
+          },
+          "uniqueItems": true
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "argv",
+              "contract",
+              "effects"
+            ],
+            "properties": {
+              "argv": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "contract": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "effects": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^effect\\."
+                },
+                "uniqueItems": true
+              },
+              "hosts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "box": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "backend",
+                "network",
+                "workspace",
+                "skills"
+              ],
+              "properties": {
+                "backend": {
+                  "enum": [
+                    "bubblewrap",
+                    "sandbox-exec"
+                  ]
+                },
+                "network": {
+                  "type": "boolean"
+                },
+                "workspace": {
+                  "enum": [
+                    "read",
+                    "write"
+                  ]
+                },
+                "skills": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "root",
+                      "tree_sha256",
+                      "approval_sha256",
+                      "approver_id",
+                      "workspace"
+                    ],
+                    "properties": {
+                      "root": {
+                        "type": "string"
+                      },
+                      "tree_sha256": {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      "approval_sha256": {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      "approver_id": {
+                        "type": "string"
+                      },
+                      "workspace": {
+                        "enum": [
+                          "read",
+                          "write"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "contracts_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "policy_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "assessment_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

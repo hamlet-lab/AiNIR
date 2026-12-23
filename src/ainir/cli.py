@@ -619,7 +619,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     demo = sub.add_parser(
         "demo",
-        help="run the public demo examples, or 'ainir demo mcp-attack' for an agent tricked through MCP",
+        help="run the public demo examples, or 'ainir demo mcp-attack' or 'skill-attack' for an agent tricked through MCP or by a skill",
     )
     demo.add_argument(
         "scenario",

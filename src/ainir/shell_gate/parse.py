@@ -334,6 +334,8 @@ class _BashReader:
                 glob = True
                 out.append(char)
                 self.pos += 1
+            elif char in "~=" and started and not any(out):
+                raise Unproven("parse.empty_quotes", f"zsh would expand a '{char}' that follows only empty quotes")
             elif char == "~" and not started:
                 if self.peek(1) not in ("", "/", " ", "\t", "\n", ";", "&", "|", ">", "<", ")"):
                     raise Unproven("parse.tilde", "it names another user's home folder")

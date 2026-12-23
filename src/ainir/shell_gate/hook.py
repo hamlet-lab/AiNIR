@@ -28,8 +28,8 @@ from typing import Any, Mapping
 
 import yaml
 
-from .facts import LiveFacts
-from .gate import Gate
+from .facts import LiveFacts, is_gate_command
+from .gate import Gate, launcher
 from .policy import load_gate_config
 
 AGENTS = ("claude-code", "codex")
@@ -244,14 +244,15 @@ def main(config_path: str, trust_file: str, agent: str) -> int:
 def hook_settings(agent: str, config_path: str, trust_file: str) -> dict[str, Any]:
     """The ``hooks`` block for the agent's settings file."""
 
-    arguments = ["-I", "-m", "ainir", "shell", "hook", "--agent", agent, "--config", config_path, "--trust-file", trust_file]
+    program, *start = launcher()
+    arguments = [*start, "shell", "hook", "--agent", agent, "--config", config_path, "--trust-file", trust_file]
     if agent == "codex":
         # Codex runs a hook as one shell command line and has no setting to
         # block when it fails; see docs/shell_gate.md.
         import shlex
 
-        return {"PreToolUse": [{"matcher": "Bash|apply_patch", "hooks": [{"type": "command", "command": shlex.join([sys.executable, *arguments]), "timeout": 60}]}]}
-    entry = {"type": "command", "command": sys.executable, "args": arguments, "onFailure": "block", "timeout": 60}
+        return {"PreToolUse": [{"matcher": "Bash|apply_patch", "hooks": [{"type": "command", "command": shlex.join([program, *arguments]), "timeout": 60}]}]}
+    entry = {"type": "command", "command": program, "args": arguments, "onFailure": "block", "timeout": 60}
     return {
         "PreToolUse": [{"matcher": PRE_TOOL_MATCHER, "hooks": [entry]}],
         "PreSkillShellCommand": [{"matcher": "Bash|PowerShell", "hooks": [entry]}],
@@ -283,7 +284,7 @@ def install(agent: str, path: Path, config_path: str, trust_file: str) -> Path:
 def _is_ours(group: Any) -> bool:
     handlers = group.get("hooks", []) if isinstance(group, Mapping) else []
     return any(
-        "ainir shell hook" in " ".join([str(item.get("command", "")), *[str(part) for part in item.get("args", [])]])
+        is_gate_command(" ".join([str(item.get("command", "")), *[str(part) for part in item.get("args", [])]]))
         for item in handlers if isinstance(item, Mapping)
     )
 

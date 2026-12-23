@@ -357,7 +357,7 @@ class Prover:
         if result["too_many"]:
             raise Unproven("argument.glob", f"{_short(word.text)} matches too many files to check")
         # A shell passes the pattern itself on when nothing matches.
-        if not os.path.isabs(word.text) and not word.tilde:
+        if not os.path.isabs(word.text) and not word.tilde and not word.text.startswith("./"):
             # A file named `--pre=./x` turns into an option once the shell
             # has expanded the pattern.
             if any(os.path.relpath(item, cwd).startswith("-") for item in result["matches"]):

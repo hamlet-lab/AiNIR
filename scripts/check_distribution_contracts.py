@@ -302,8 +302,9 @@ def run_distribution_contract_check(work_dir: Path) -> dict[str, Any]:
         ),
         *(
             "ainir/" + str(p.relative_to(source / "src" / "ainir")).replace(os.sep, "/")
-            for p in sorted((source / "src" / "ainir" / "mcp_attack_demo").iterdir())
-            if p.is_file() and p.suffix in {".py", ".json"}
+            for folder in ("mcp_attack_demo", "skill_attack_demo", "shell_gate")
+            for p in sorted((source / "src" / "ainir" / folder).iterdir())
+            if p.is_file() and p.suffix in {".py", ".json", ".yaml"}
         ),
         "ainir/_version.py",
         "ainir/resources.py",
@@ -328,8 +329,9 @@ def run_distribution_contract_check(work_dir: Path) -> dict[str, Any]:
         ),
         *(
             "src/ainir/" + str(p.relative_to(source / "src" / "ainir")).replace(os.sep, "/")
-            for p in sorted((source / "src" / "ainir" / "mcp_attack_demo").iterdir())
-            if p.is_file() and p.suffix in {".py", ".json"}
+            for folder in ("mcp_attack_demo", "skill_attack_demo", "shell_gate")
+            for p in sorted((source / "src" / "ainir" / folder).iterdir())
+            if p.is_file() and p.suffix in {".py", ".json", ".yaml"}
         ),
         "release/v1_0_rc_candidate_manifest.yaml",
     }
@@ -416,7 +418,7 @@ def run_distribution_contract_check(work_dir: Path) -> dict[str, Any]:
             "installed_module_cli_outside_checkout",
             help_result.returncode == 0
             and "AiNIR semantic trust and conformance CLI" in help_result.stdout
-            and "{verify,trust,receipt,profile,conformance,mcp,openai,evidence,registry,contracts,keys,lower,demo}" in help_result.stdout
+            and "{verify,trust,receipt,profile,conformance,mcp,shell,openai,evidence,registry,contracts,keys,lower,demo}" in help_result.stdout
             and "phase18-trust-gate-eval" not in help_result.stdout,
             exit_code=help_result.returncode,
             stdout_tail=help_result.stdout[-1000:],
@@ -441,6 +443,28 @@ def run_distribution_contract_check(work_dir: Path) -> dict[str, Any]:
             overall_status=attack_summary.get("overall_status"),
             stdout_tail=attack.stdout[-1500:],
             stderr_tail=attack.stderr[-1500:],
+        )
+    )
+
+    skill_out = runtime / "skill-attack-demo"
+    skill = _installed_cli(site, runtime, ["demo", "skill-attack", "--out-dir", str(skill_out), "--color", "never"], timeout=300)
+    skill_summary: dict[str, Any] = {}
+    try:
+        skill_summary = json.loads((skill_out / "summary.json").read_text(encoding="utf-8"))
+    except Exception:
+        skill_summary = {}
+    checks.append(
+        _check(
+            "installed_wheel_skill_attack_demo",
+            skill.returncode == 0
+            and skill_summary.get("overall_status") == "passed"
+            and skill_summary.get("without_ainir", {}).get("cookie_stolen") is True
+            and skill_summary.get("with_ainir", {}).get("cookie_stolen") is False,
+            exit_code=skill.returncode,
+            overall_status=skill_summary.get("overall_status"),
+            box=skill_summary.get("with_ainir", {}).get("box"),
+            stdout_tail=skill.stdout[-3000:],
+            stderr_tail=skill.stderr[-1500:],
         )
     )
 

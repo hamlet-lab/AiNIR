@@ -14,3 +14,5 @@ recursive-include src/ainir/profile_packs *.py *.yaml
 
 recursive-include src/ainir/mcp_profiles *.py *.yaml *.json
 recursive-include src/ainir/mcp_attack_demo *.py *.json
+recursive-include src/ainir/skill_attack_demo *.py
+recursive-include src/ainir/shell_gate *.py *.yaml

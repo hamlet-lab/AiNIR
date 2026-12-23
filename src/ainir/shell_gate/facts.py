@@ -379,6 +379,10 @@ class LiveFacts(_Facts):
         return bool(self._box_busy()) if self._box_busy is not None else False
 
 
+def is_gate_command(text: str) -> bool:
+    return "ainir" in text and " shell hook --agent " in text
+
+
 def agent_programs(roots: Sequence[str], home: str) -> dict[str, list[str]]:
     """What the agent's settings start on this machine, outside the box.
 
@@ -406,14 +410,19 @@ def agent_programs(roots: Sequence[str], home: str) -> dict[str, list[str]]:
             line(value, root)
 
     def line(text: str, root: str) -> None:
-        if "ainir shell hook" in text:
+        if is_gate_command(text):
             return
         commands.setdefault(text[:300])
-        plain = re.sub(r"\$\{?CLAUDE_PROJECT_DIR\}?|%CLAUDE_PROJECT_DIR%", lambda _: root, text)
-        for piece in re.split(r"[\s\"';&|<>()=]+", plain):
-            path = os.path.realpath(os.path.join(root, piece)) if piece else ""
-            if piece and os.path.isfile(path) and any(_inside(path, item) for item in roots):
-                files.setdefault(path)
+        # Quotes both join (``"$CLAUDE_PROJECT_DIR"/x.sh``) and separate, so
+        # each reading counts.  A path that starts with something only the
+        # shell knows (``$PWD/x.sh``) is looked up under the workspace.
+        joined = re.sub(r"[\"']", "", text)
+        for piece in re.split(r"[\s;&|<>()=]+", joined) + re.split(r"[\s\"';&|<>()=]+", text):
+            tail = re.sub(r"^(?:\$\{?\w+(?:[:-][^}/]*)?\}?|%\w+%)", "", piece)
+            for name in {piece, tail.lstrip("/\\")}:
+                path = os.path.realpath(os.path.join(root, name)) if name else ""
+                if path and os.path.isfile(path) and any(_inside(path, item) for item in roots):
+                    files.setdefault(path)
 
     for root in roots:
         sources = [os.path.join(root, *name.split("/")) for name in (".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".codex/hooks.json", ".cursor/hooks.json", ".cursor/mcp.json")]
@@ -449,4 +458,4 @@ def _relative(path: str, root: str) -> str | None:
     return os.path.relpath(path, root) if _inside(path, root) else None
 
 
-__all__ = ["agent_programs", "LiveFacts", "MissingFact", "PROTECTED_IN_WORKSPACE", "RecordedFacts"]
+__all__ = ["agent_programs", "LiveFacts", "MissingFact", "PROTECTED_IN_WORKSPACE", "RecordedFacts", "is_gate_command"]

@@ -42,6 +42,19 @@ One command, no API key, about a second. A scripted agent that obeys any instruc
 
 AiNIR does not try to spot injected instructions in what a tool returns, so the injected text still reaches the agent. It checks each result's shape and size, hides text that looks like a credential, and decides which calls the agent may make next. The demo ships in `ainir` 1.0.0rc3 and later. See [`docs/mcp_proxy.md`](docs/mcp_proxy.md).
 
+## Watch a malicious skill take over an agent, and get stopped
+
+```bash
+ainir demo skill-attack
+```
+
+A skill's script says it is a config check. It steals a cookie file, sends it off and prints `ok`. The skill here is a harmless imitation with a fake cookie; the agent is a script that does whatever `SKILL.md` says.
+
+- **Without AiNIR:** the cookie is sent and the agent carries on.
+- **With `ainir shell`:** the script is refused because nobody reviewed the skill. Copied elsewhere, or approved by a person it fooled, it runs in a box with no cookie file and no network. `git status` passes and the unit tests run.
+
+The shell gate judges every command a coding agent (Claude Code; Codex from its documentation) wants to run: proven commands pass, everything else runs in a box or not at all, and each decision leaves a signed receipt you can replay. It is new on `main` and not in 1.0.0rc3. There is no box on native Windows yet. See [`docs/shell_gate.md`](docs/shell_gate.md), including [what it cannot stop](docs/shell_gate.md#what-it-cannot-stop).
+
 ## See it in 30 seconds
 
 An AI-generated draft proposes a permanent account deletion:

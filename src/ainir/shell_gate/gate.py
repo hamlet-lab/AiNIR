@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 import re
 import shlex
@@ -23,6 +24,25 @@ from .reviews import ReviewStore
 
 TICKET_LIFETIME_SECONDS = 24 * 3600
 _TICKET = re.compile(r"^ainir\.shell\.receipt\.[0-9a-f]{20}$")
+
+
+@lru_cache(maxsize=1)
+def launcher() -> tuple[str, ...]:
+    """How to start this same AiNIR in isolated mode (``-I``), where neither
+    the current folder nor the environment can add Python code."""
+
+    started = list(sys.orig_argv)
+    if sys.flags.isolated and len(started) > 4 and started[1] == "-I" and started[2] in ("-m", "-c") and started[4] == "shell":
+        return (sys.executable, *started[1:4])
+    module = (sys.executable, "-I", "-m", "ainir")
+    package_parent = str(Path(__file__).resolve().parents[2])
+    look = "import ainir, os; print(os.path.dirname(os.path.dirname(os.path.realpath(ainir.__file__))))"
+    found = subprocess.run([sys.executable, "-I", "-c", look], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if found.returncode == 0 and os.path.realpath(found.stdout.strip()) == package_parent:
+        return module
+    # Installed where only PYTHONPATH finds it: name that one folder.
+    code = f"import sys; sys.path.insert(0, {package_parent!r}); from ainir.entrypoint import main; raise SystemExit(main(sys.argv[1:]))"
+    return (sys.executable, "-I", "-c", code)
 
 
 class Gate:
@@ -92,7 +112,7 @@ class Gate:
         """What the agent's shell runs instead.  The command is repeated so a
         person who is asked for permission can read what will run."""
 
-        argv = [sys.executable, "-I", "-m", "ainir", "shell", "run", "--config", self.config_path, "--trust-file", self.trust_file, "--ticket", ticket, "--", command]
+        argv = [*launcher(), "shell", "run", "--config", self.config_path, "--trust-file", self.trust_file, "--ticket", ticket, "--", command]
         return shlex.join(argv)
 
     def _issue_ticket(self, receipt: Mapping[str, Any]) -> str:
@@ -222,4 +242,4 @@ def _git_identity(cwd: str) -> dict[str, str]:
     return found
 
 
-__all__ = ["Gate", "TICKET_LIFETIME_SECONDS"]
+__all__ = ["Gate", "launcher", "TICKET_LIFETIME_SECONDS"]

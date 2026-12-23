@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AiNIR Shell Run Receipt",
+  "description": "One line of the shell gate's hash-chained log: an isolated command ran in the box, with which limits, and how it ended.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "version",
+    "receipt_id",
+    "sequence",
+    "issued_at",
+    "decision_receipt_id",
+    "decision_receipt_sha256",
+    "box",
+    "outcome",
+    "previous_receipt_sha256",
+    "production_runtime_ready",
+    "receipt_sha256",
+    "signature"
+  ],
+  "properties": {
+    "kind": {
+      "const": "AiNIRShellRunReceipt"
+    },
+    "version": {
+      "const": "ainir.shell-run-receipt.v1"
+    },
+    "receipt_id": {
+      "type": "string",
+      "pattern": "^ainir\\.shell\\.run\\.[0-9a-f]{20}$"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "issued_at": {
+      "type": "string"
+    },
+    "previous_receipt_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "production_runtime_ready": {
+      "const": false
+    },
+    "receipt_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scheme",
+        "algorithm",
+        "key_id",
+        "public_key",
+        "artifact_kind",
+        "signed_sha256",
+        "signature"
+      ],
+      "properties": {
+        "scheme": {
+          "const": "ainir.signature.ed25519.v1"
+        },
+        "algorithm": {
+          "const": "ed25519"
+        },
+        "key_id": {
+          "type": "string",
+          "pattern": "^ed25519:[0-9a-f]{32}$"
+        },
+        "public_key": {
+          "type": "string"
+        },
+        "artifact_kind": {
+          "type": "string"
+        },
+        "signed_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "signature": {
+          "type": "string"
+        }
+      }
+    },
+    "decision_receipt_id": {
+      "type": "string",
+      "pattern": "^ainir\\.shell\\.receipt\\.[0-9a-f]{20}$"
+    },
+    "decision_receipt_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "box": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "backend",
+        "network",
+        "workspace",
+        "skills"
+      ],
+      "properties": {
+        "backend": {
+          "enum": [
+            "bubblewrap",
+            "sandbox-exec"
+          ]
+        },
+        "network": {
+          "type": "boolean"
+        },
+        "workspace": {
+          "enum": [
+            "read",
+            "write"
+          ]
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "root",
+              "tree_sha256",
+              "approval_sha256",
+              "approver_id",
+              "workspace"
+            ],
+            "properties": {
+              "root": {
+                "type": "string"
+              },
+              "tree_sha256": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "approval_sha256": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "approver_id": {
+                "type": "string"
+              },
+              "workspace": {
+                "enum": [
+                  "read",
+                  "write"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "exit_code",
+        "quarantined"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "finished",
+            "not_started"
+          ]
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "quarantined": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "problem": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

@@ -32,6 +32,12 @@ ainir mcp receipts replay <receipts-dir> --profile <approved-dir>
 ainir mcp approvers init --id <approver-id>
 ainir mcp approvals list|show|approve|deny [<request-id>] [--approver <approver-id>]
 ainir mcp transactions list|rollback [<snapshot-id> --workspace-root <dir>]
+ainir shell init --workspace <dir> --approver <id> [--agent claude-code|codex]
+ainir shell check '<command>'
+ainir shell doctor
+ainir shell review list|show|approve|revoke [<review-id>] [--approver <id>] [--workspace read|write]
+ainir shell receipts verify|replay [<receipt log>]
+ainir demo skill-attack
 ainir openai function-tool normalize <tool.json> <function-call.json> <host-binding.json>
 ainir openai function-tool assess <tool.json> <function-call.json> <host-binding.json> <host-input.json>
 ainir lower <draft> --out-dir <directory>

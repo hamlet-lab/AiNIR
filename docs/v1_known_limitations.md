@@ -87,3 +87,7 @@ AiNIR v1.0 RC candidate demonstrates a registry-backed trust gate for bounded wo
 ## OpenAI function-call adapter is not an API client
 
 P7 accepts a completed, host-observed Responses function-call item and exact reviewed function schema. It does not assemble streams, call OpenAI, submit function output, support hosted/built-in tools, own retries or response state, handle credentials, or execute a function. A passed result remains host preflight only.
+
+## The shell gate sees what the agent's hook shows it
+
+`ainir shell` judges commands a supported coding agent passes to its hook. It has no box on Windows, was tried with Claude Code but not with a real Codex, and does not cover the agent's other tools. Unproven code in the box can still read and change the workspace. See "What it cannot stop" in `docs/shell_gate.md`.
