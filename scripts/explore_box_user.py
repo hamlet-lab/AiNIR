@@ -94,8 +94,21 @@ def runner(spec):
         texts = [logon, *spec["restrict"]]
         arr = (SA * len(texts))(*[SA(sid(t).value, 0) for t in texts])
         new = H()
-        ok(a.CreateRestrictedToken(token, 1, 0, None, 0, None, len(texts), arr, c.byref(new)), "restrict")
+        n = D()
+        a.GetTokenInformation(token, 3, None, 0, c.byref(n))
+        privileges = c.create_string_buffer(n.value)
+        ok(a.GetTokenInformation(token, 3, privileges, n, c.byref(n)), "privileges")
+        count = D.from_buffer(privileges).value if spec["traverse"] else 0
+        for t in texts:
+            one = (SA * 1)(SA(sid(t).value, 0))
+            probe = H()
+            if not a.CreateRestrictedToken(token, 0, 0, None, 0, None, 1, one, c.byref(probe)):
+                print("cannot restrict to", t, c.get_last_error())
+        ok(a.CreateRestrictedToken(token, 0 if count else 1, 0, None, count, c.byref(privileges, 4) if count else None, len(texts), arr, c.byref(new)), "restrict")
         use = new
+        if spec["level"]:
+            label = SA(sid(f"S-1-16-{spec['level']}").value, 0x20)
+            ok(a.SetTokenInformation(use, 25, c.byref(label), c.sizeof(label)), "level")
         sd, n = P(), D()
         sddl = "D:" + "".join(f"(A;;GA;;;{t})" for t in ["SY", logon, *spec["own"]])
         ok(a.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, c.byref(sd), c.byref(n)), "sddl")
@@ -210,6 +223,15 @@ def block_network(user_sid, layers):
         print("filter", name, hex(f.FwpmFilterAdd0(engine, c.byref(item), None, c.byref(ident))), ident.value)
 
 
+def set_label(path, level):
+    dec(a.GetSecurityDescriptorSacl, w.BOOL, P, c.POINTER(w.BOOL), c.POINTER(P), c.POINTER(w.BOOL))
+    dec(a.SetNamedSecurityInfoW, D, S, c.c_int, D, P, P, P, P)
+    sd, n, pr, df, sacl = P(), D(), w.BOOL(), w.BOOL(), P()
+    ok(a.ConvertStringSecurityDescriptorToSecurityDescriptorW(f"S:(ML;OICI;NW;;;S-1-16-{level})", 1, c.byref(sd), c.byref(n)), "label sddl")
+    ok(a.GetSecurityDescriptorSacl(sd, c.byref(pr), c.byref(sacl), c.byref(df)), "sacl")
+    print("label", path, a.SetNamedSecurityInfoW(str(path), 1, 0x10, None, None, None, sacl))
+
+
 def main():
     global SHARED, PYTHON
     from explore_windows_box import PAYLOAD
@@ -237,9 +259,18 @@ def main():
     for path, mask in ((ws, ac.MODIFY), (temp, ac.MODIFY), (Path(SHARED), ac.READ), (Path(sys.base_prefix), ac.READ)):
         for who in (user_sid, wsid):
             ac.set_access(str(path), who, allow=mask)
-    for parent in (base, home, Path("C:\\")):
+    tool = Path(sys.base_prefix)
+    for parent in (base, home, *[x for x in tool.parents if len(x.parts) > 1]):
         for who in (user_sid, wsid):
-            ac.set_access(str(parent), who, allow=ac.ATTRIBUTES, inherit=False)
+            ac.set_access(str(parent), who, allow=ac.ATTRIBUTES | 0x20, inherit=False)
+    for path in (ws, temp):
+        set_label(path, 7936)
+    # deny on the folders directly under C:\\ that take their access list from it
+    begun = time.time()
+    print(subprocess.run(["icacls", "C:\\", "/deny", f"*{user_sid}:(OI)(CI)(NP)(IO)(F)"], capture_output=True, text=True).stdout[-200:], "root deny", round(time.time() - begun, 1))
+    print(subprocess.run(["icacls", "C:\\", "/deny", f"*{user_sid}:(WD,AD)"], capture_output=True, text=True).stdout[-200:], round(time.time() - begun, 1))
+    for name in ("C:\\", "C:\\aibox-other", "C:\\Windows", "C:\\ProgramData", "C:\\hostedtoolcache", "C:\\Users", "D:\\"):
+        print(subprocess.run(["icacls", name], capture_output=True, text=True).stdout)
     keep = ("SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT", "PATH", "ProgramFiles", "ProgramData", "ProgramFiles(x86)", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "windir", "PSModulePath")
     env = {key: os.environ[key] for key in keep if key in os.environ}
     env |= {"TEMP": str(temp), "TMP": str(temp), "USERPROFILE": str(temp), "HOME": str(temp), "APPDATA": str(temp), "LOCALAPPDATA": str(temp)}
@@ -250,6 +281,8 @@ def main():
     everyone, restricted, aap = "S-1-1-0", "S-1-5-12", ac.ALL_CONTAINERS
     extra = PAYLOAD.replace("print(json.dumps(out))", r'''
 t("other_folder", lambda: P(r"C:\aibox-other\note.txt").read_text())
+t("make_in_C", lambda: os.mkdir(r"C:\aibox-made"))
+t("read_as_admin_share", lambda: os.listdir(r"\\localhost\C$\Users"))
 t("write_C_other", lambda: P(r"C:\aibox-other\w.txt").write_text("x"))
 t("write_programdata", lambda: P(r"C:\ProgramData\aibox.txt").write_text("x"))
 t("write_public", lambda: P(r"C:\Users\Public\aibox.txt").write_text("x"))
@@ -278,14 +311,14 @@ print(json.dumps(out))''')
             ac.set_access(str(ws / ".git" / "config"), who, deny=ac.CHANGE)
             ac.set_access(str(ws / ".git" / "hooks"), who, deny=ac.CHANGE)
 
+    users = "S-1-5-32-545"
+    full = [everyone, restricted, users, wsid]
     variants = {
-        "user only": None,
-        "restricted E+R+AAP": [everyone, restricted, aap, wsid],
-        "restricted E+AAP": [everyone, aap, wsid],
-        "restricted R+AAP": [restricted, aap, wsid],
-        "filter + restricted E+R+AAP": [everyone, restricted, aap, wsid],
+        "restricted": (full, 0, 0),
+        "restricted + level": (full, 7936, 0),
+        "filter + restricted + level + traverse": (full, 7936, 1),
     }
-    for title, restrict in variants.items():
+    for title, (restrict, level, traverse) in variants.items():
         print("=" * 20, title)
         if title.startswith("filter"):
             block_network(user_sid, LAYERS)
@@ -298,7 +331,7 @@ print(json.dumps(out))''')
                 program = os.environ["COMSPEC"]
             begun = time.time()
             with tempfile.TemporaryFile() as out:
-                spec = {"argv": [program, *argv[1:]], "restrict": restrict, "own": [wsid, user_sid], "env": {**env, **(extra_env or {})}, "cwd": str(ws), "timeout": timeout}
+                spec = {"argv": [program, *argv[1:]], "restrict": restrict, "level": level, "traverse": traverse, "own": [wsid, user_sid], "env": {**env, **(extra_env or {})}, "cwd": str(ws), "timeout": timeout}
                 try:
                     code = start(password, spec, out)
                 except OSError as exc:
