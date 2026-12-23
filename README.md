@@ -419,6 +419,16 @@ Choose the path that matches what you want to do:
 - **Trace historical development:** [`docs/archive/README.md`](docs/archive/README.md)
 - **Contribute:** [`CONTRIBUTING.md`](CONTRIBUTING.md), [`PROTECTED_INVARIANTS.md`](PROTECTED_INVARIANTS.md), [`SECURITY.md`](SECURITY.md)
 
+## Why we open-sourced AiNIR
+
+AI agents are gaining the ability to act on real systems faster than reliable ways to govern those actions are being built.
+
+At AIOE, we research structural approaches to AI execution safety. Our premise is simple: model output is a claim, not a fact or a source of authority. Safety should not depend solely on a model's ability to follow instructions.
+
+The mechanism that governs an agent's actions should itself be open to inspection, verification, and improvement. That is why we released AiNIR, one of the technologies we have been developing, as an independent open-source project under the Apache 2.0 license.
+
+Read it, run it, and tell us where it breaks.
+
 ## Author and license
 
 - Author / maintainer: **Lee Yoon Kyu**
