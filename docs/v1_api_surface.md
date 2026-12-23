@@ -7,7 +7,7 @@ This is the public-facing API surface frozen for v1.0 RC review.
 - Python distribution: `ainir`
 - Runtime version: `ainir.__version__`
 - Release tag: `ainir.__release_tag__`
-- Current candidate: Python `1.0.0rc3`, tag `v1.0.0-rc.3`
+- Current candidate: Python `1.0.0rc4`, tag `v1.0.0-rc.4`
 
 Python package metadata derives from `src/ainir/_version.py`. The private npm package is only a TypeScript compile fixture and is not a release identity.
 

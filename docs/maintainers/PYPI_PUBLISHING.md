@@ -104,7 +104,7 @@ If TestPyPI is used, apply the same pattern to a `testpypi` environment.
 For an independent manual re-check, use the exact published version rather than an unconstrained latest install:
 
 ```bash
-VERSION=1.0.0rc3
+VERSION=1.0.0rc4
 python -m venv /tmp/ainir-pypi-check
 /tmp/ainir-pypi-check/bin/python -m pip install --upgrade pip
 /tmp/ainir-pypi-check/bin/python -m pip install --no-cache-dir --index-url https://pypi.org/simple "ainir==$VERSION"

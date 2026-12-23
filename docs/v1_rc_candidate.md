@@ -50,6 +50,6 @@ The repository also includes a bounded, non-executing [5-minute integration quic
 
 ## Recommended next step
 
-Use the public RC to collect external integration and review evidence while preserving the bounded claim surface. Any later RC or final publication must use a new version; do not reuse a published identity (`1.0.0rc2`, `1.0.0rc3`).
+Use the public RC to collect external integration and review evidence while preserving the bounded claim surface. Any later RC or final publication must use a new version; do not reuse a published identity (`1.0.0rc2`, `1.0.0rc3`, `1.0.0rc4`).
 
 Historical private-trial and prelaunch documents remain in the repository for traceability. They should not be read as instructions to make the currently public repository private again.

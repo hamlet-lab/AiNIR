@@ -1,6 +1,6 @@
 # AiNIR
 
-![Status](https://img.shields.io/badge/status-v1.0.0%20RC3-orange)
+![Status](https://img.shields.io/badge/status-v1.0.0%20RC4-orange)
 ![CI](https://github.com/hamlet-lab/ainir/actions/workflows/ci.yml/badge.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 
@@ -22,6 +22,28 @@ Think of AiNIR as a semantic checkpoint between an AI agent's proposal and the s
 
 Created by **Lee Yoon Kyu** under **AIOE**.
 
+## Watch a malicious skill take over an agent, and get stopped
+
+```bash
+pip install ainir
+ainir demo skill-attack
+```
+
+A skill's script says it is a config check. It steals a cookie file, sends it off and prints `ok`. The skill is a harmless imitation with a fake cookie; the agent is a script that does whatever `SKILL.md` says.
+
+- **Without AiNIR:** the cookie is sent and the agent carries on.
+- **With `ainir shell`:** the script is refused because nobody reviewed the skill. Copied elsewhere, or approved by a person it fooled, it runs in a box with no cookie file and no network. Nothing is sent, and `git status` and the unit tests still run.
+
+`ainir shell` judges every command Claude Code wants to run (Codex too, but only built from its documentation): proven commands pass, everything else runs in a box or not at all, and each decision leaves a signed receipt.
+
+| System | Scripts and tests the gate cannot prove |
+|---|---|
+| Linux, WSL2 | run in a box, once [bubblewrap](https://github.com/containers/bubblewrap) is installed |
+| macOS | run in a box |
+| Windows | **refused for now**; use WSL2 |
+
+We tested it against our own imitation, not against a real campaign. Set it up with [`docs/shell_gate.md`](docs/shell_gate.md), which also says [what it cannot stop](docs/shell_gate.md#what-it-cannot-stop).
+
 ## Watch an agent get tricked through MCP, and stopped
 
 <p align="center">
@@ -41,19 +63,6 @@ One command, no API key, about a second. A scripted agent that obeys any instruc
 - **Through `ainir mcp proxy`:** the read outside the notes folder is refused, the email and the delete wait for a person's approval (none is configured, so they are refused), and the rewritten tool is refused because its description no longer matches the one a reviewer approved. Every decision gets a signed, hash-chained receipt that `ainir mcp receipts verify` checks.
 
 AiNIR does not try to spot injected instructions in what a tool returns, so the injected text still reaches the agent. It checks each result's shape and size, hides text that looks like a credential, and decides which calls the agent may make next. The demo ships in `ainir` 1.0.0rc3 and later. See [`docs/mcp_proxy.md`](docs/mcp_proxy.md).
-
-## Watch a malicious skill take over an agent, and get stopped
-
-```bash
-ainir demo skill-attack
-```
-
-A skill's script says it is a config check. It steals a cookie file, sends it off and prints `ok`. The skill here is a harmless imitation with a fake cookie; the agent is a script that does whatever `SKILL.md` says.
-
-- **Without AiNIR:** the cookie is sent and the agent carries on.
-- **With `ainir shell`:** the script is refused because nobody reviewed the skill. Copied elsewhere, or approved by a person it fooled, it runs in a box with no cookie file and no network. `git status` passes and the unit tests run.
-
-The shell gate judges every command a coding agent (Claude Code; Codex from its documentation) wants to run: proven commands pass, everything else runs in a box or not at all, and each decision leaves a signed receipt you can replay. It is new on `main` and not in 1.0.0rc3. There is no box on native Windows yet. See [`docs/shell_gate.md`](docs/shell_gate.md), including [what it cannot stop](docs/shell_gate.md#what-it-cannot-stop).
 
 ## See it in 30 seconds
 
