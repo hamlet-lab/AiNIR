@@ -486,12 +486,12 @@ class Box:
         own = own_git(root, Path(self.gate_dir) / "box", os.path.join(self._temporary, "git"), access)
         # The programs in Git's bin and cmd only start the real ones by the
         # path Git was installed to, so leave them out.
-        system = next((name for name in ("mingw64", "clangarm64", "mingw32") if os.path.isdir(os.path.join(root, name))), "mingw64")
+        system = next((name for name in sorted(os.listdir(root)) if name != "usr" and os.path.isfile(os.path.join(root, name, "bin", "git.exe"))), "mingw64")
         folders = [os.path.join(own, system, "bin")]
         bash = _within(os.path.normpath(argv[0]), root)
         if bash:
             folders.append(os.path.join(own, "usr", "bin"))
-            environment["MSYSTEM"] = {"mingw32": "MINGW32", "clangarm64": "CLANGARM64"}.get(system, "MINGW64")
+            environment["MSYSTEM"] = system.upper()
         folders += [item for item in environment.get("PATH", "").split(os.pathsep) if item and not _within(os.path.normpath(item), root)]
         environment["PATH"] = os.pathsep.join(folders)
         return environment, [os.path.join(own, "usr", "bin", "bash.exe") if bash else argv[0], *argv[1:]]

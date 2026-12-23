@@ -25,4 +25,10 @@ for cmd in ("echo $PATH", "ls -la /; ls -la /mingw64/ /mingw64/bin | head -20", 
     print("BASH", cmd, flush=True)
     with Box(workspace=str(w), cwd=str(w), gate_dir=str(w / "g")) as x, tempfile.TemporaryFile() as out:
         print(x.run(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=out)); out.seek(0); print(out.read().decode(errors="replace")[:3000], flush=True)
+import ctypes
+u = ctypes.WinDLL("user32"); u.GetProcessWindowStation.restype = ctypes.c_void_p
+n = ctypes.c_uint32(); w4 = ctypes.c_uint32(4); h = ctypes.c_void_p(u.GetProcessWindowStation())
+u.GetUserObjectSecurity(h, ctypes.byref(w4), None, 0, ctypes.byref(n)); buf = ctypes.create_string_buffer(n.value)
+u.GetUserObjectSecurity(h, ctypes.byref(w4), buf, n, ctypes.byref(n)); t = ctypes.c_void_p()
+b.api().a.ConvertSecurityDescriptorToStringSecurityDescriptorW(buf, 1, 4, ctypes.byref(t), None); print("STATION", ctypes.wstring_at(t), b.identity(b.load_state()["seed"], "every box"))
 print("TOOLS", box.toolchain_folders(os.environ, os.path.expanduser("~"), "C:\\none"))

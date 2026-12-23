@@ -392,6 +392,7 @@ def start(
         raise WindowsBoxError(f"the box account may not use the Python in {os.path.dirname(python)}; run 'ainir shell box-setup' again") from exc
     account = state["accounts"]["online" if network else "offline"]
 
+    close_desktop(access.common)
     startup, started = StartupInfo(), ProcessInformation()
     startup.cb, startup.flags = c.sizeof(startup), 0x100
     with _handles(stdin, stdout, stderr) as streams:
@@ -421,6 +422,51 @@ def start(
             it.k.CloseHandle(job)
             raise
     return Process(started.process, job, base)
+
+
+def close_desktop(identity_sid: str) -> None:  # pragma: no cover - Windows only
+    """Starting a program under another account opens this session's desktop
+    to that account, and with it the clipboard.  Refuse the identity that every
+    box has, before the first one starts; the runner does not have it."""
+
+    it, u = api(), c.WinDLL("user32", use_last_error=True)
+    P, D = c.c_void_p, c.c_uint32
+    declare(u.GetProcessWindowStation, P)
+    declare(u.GetThreadDesktop, P, D)
+    declare(u.GetUserObjectSecurity, c.c_int, P, P, P, D, P)
+    declare(u.SetUserObjectSecurity, c.c_int, P, P, P)
+    declare(u.OpenDesktopW, P, c.c_wchar_p, D, c.c_int, D)
+    declare(u.OpenWindowStationW, P, c.c_wchar_p, c.c_int, D)
+    declare(u.GetUserObjectInformationW, c.c_int, P, c.c_int, P, D, P)
+    what = D(4)
+
+    def named(handle: Any) -> str:
+        name = c.create_unicode_buffer(256)
+        check(u.GetUserObjectInformationW(handle, 2, name, c.sizeof(name), None), "naming the desktop")
+        return name.value
+
+    rights = 0x60000 | 0x1  # read and change the list
+    station = check(u.OpenWindowStationW(named(u.GetProcessWindowStation()), 0, 0x60000), "opening the window station")
+    desktop = check(u.OpenDesktopW(named(u.GetThreadDesktop(it.k.GetCurrentThreadId())), 0, 0, rights), "opening the desktop")
+    for handle, everything in ((station, 0xF037F), (desktop, 0xF01FF)):
+        size = D()
+        u.GetUserObjectSecurity(handle, c.byref(what), None, 0, c.byref(size))
+        found = c.create_string_buffer(size.value)
+        check(u.GetUserObjectSecurity(handle, c.byref(what), found, size, c.byref(size)), "reading who may use the desktop")
+        text = P()
+        check(it.a.ConvertSecurityDescriptorToStringSecurityDescriptorW(found, 1, 4, c.byref(text), None), "reading who may use the desktop")
+        flags, entries = split_entries(c.wstring_at(text))
+        it.k.LocalFree(text)
+        refusal = f"(D;;{hex(everything)};;;{identity_sid})"
+        if entries[:1] == [refusal]:
+            continue
+        descriptor, _ = it.descriptor(f"D:{flags}{refusal}{''.join(item for item in entries if item != refusal)}")
+        check(u.SetUserObjectSecurity(handle, c.byref(what), descriptor), "closing the desktop to the box")
+        it.k.LocalFree(descriptor)
+    declare(u.CloseWindowStation, c.c_int, P)
+    declare(u.CloseDesktop, c.c_int, P)
+    u.CloseDesktop(desktop)
+    u.CloseWindowStation(station)
 
 
 def own_git(root: str, cache: Path, folder: str, access: Access) -> str:  # pragma: no cover - Windows only

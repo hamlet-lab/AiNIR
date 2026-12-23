@@ -91,7 +91,9 @@ def ask(world: GateWorld, body: str, *arguments: str, network: bool = False) -> 
     command = " ".join(["python", "ask.py", *arguments])
     if network:
         world.sign(network_tasks=["python ask.py"])
-    done = world.run(command)
+    result = world.decide(command)
+    print(json.dumps(result["assessment"], indent=1))
+    done = world.shell(result["rewritten"])
     assert done.returncode == 0, done.stdout + done.stderr
     print(done.stderr)  # why something did not work, if the test fails
     return json.loads(done.stdout.splitlines()[-1])
@@ -197,9 +199,10 @@ def test_a_signed_network_task_has_the_network(world: GateWorld) -> None:
     seen = ask(world, f"""
         t("loopback", lambda: socket.create_connection(("127.0.0.1", int(sys.argv[1])), 3).close())
         t("home", lambda: os.listdir({str(world.home)!r}))
+        t("who", lambda: print(subprocess.run("whoami", capture_output=True, text=True).stdout, file=sys.stderr))
     """, str(listener.port), network=True)
     listener.socket.close()
-    assert seen == {"loopback": True, "home": False}
+    assert seen == {"loopback": True, "home": False, "who": True}
 
 
 ESCAPE = """
