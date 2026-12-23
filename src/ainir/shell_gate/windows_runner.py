@@ -173,6 +173,36 @@ def _own_desktop(api: Api, private: str) -> str:  # pragma: no cover - Windows o
     return f"{name.value}\\box"
 
 
+def _own_names(api: Api, names: list[str], private: str) -> list[Any]:  # pragma: no cover - Windows only
+    """Make the places where Git Bash's programs share memory, open to this
+    run only.  The command itself may not make names in the person's session."""
+
+    class Text(c.Structure):
+        _fields_ = [("length", c.c_uint16), ("maximum", c.c_uint16), ("text", _S)]
+
+    class Attributes(c.Structure):
+        _fields_ = [("size", _D), ("root", _P), ("name", _P), ("flags", _D), ("descriptor", _P), ("quality", _P)]
+
+    n = c.WinDLL("ntdll")
+    declare(n.NtCreateDirectoryObject, _D, _P, _D, _P)
+    session = _D()
+    declare(api.k.ProcessIdToSessionId, c.c_int, _D, _P)
+    check(api.k.ProcessIdToSessionId(os.getpid(), c.byref(session)), "ProcessIdToSessionId")
+    descriptor, _ = api.descriptor(f"{private}S:(ML;;NW;;;S-1-16-{INTEGRITY_LEVEL})")
+    made = []
+    for place in ("\\BaseNamedObjects", *([f"\\Sessions\\BNOLINKS\\{session.value}"] if session.value else [])):
+        for name in names:
+            path = f"{place}\\{name}"
+            text = Text(len(path) * 2, len(path) * 2 + 2, path)
+            attributes = Attributes(c.sizeof(Attributes), None, c.cast(c.pointer(text), _P), 0x40, descriptor, None)
+            handle = _P()
+            status = n.NtCreateDirectoryObject(c.byref(handle), 0xF000F, c.byref(attributes))
+            if status:
+                raise OSError(status, f"making {path} failed ({status:#x})")
+            made.append(handle)
+    return made
+
+
 def main(folder: str) -> int:  # pragma: no cover - Windows only
     # Only the account itself can write here, not what it runs in the box.
     with open(os.path.join(folder, "status"), "w", encoding="utf-8") as status:
@@ -183,6 +213,7 @@ def main(folder: str) -> int:  # pragma: no cover - Windows only
             api.k.SetErrorMode(0x8003)
             private = private_to(spec["group"], spec["identities"][-1])
             box = _box_token(api, spec["identities"], private)
+            names = _own_names(api, spec["shared_names"], private)  # gone when this process is
             startup, started = StartupInfo(), ProcessInformation()
             startup.cb = c.sizeof(startup)
             startup.desktop = _own_desktop(api, private)
@@ -202,6 +233,7 @@ def main(folder: str) -> int:  # pragma: no cover - Windows only
             status.write(f"{type(exc).__name__}: {exc}")
             return _FAILED
         status.write("started")
+    assert names is not None
     api.k.WaitForSingleObject(started.process, 0xFFFFFFFF)
     code = _D()
     api.k.GetExitCodeProcess(started.process, c.byref(code))

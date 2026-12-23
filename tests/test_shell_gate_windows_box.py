@@ -44,6 +44,14 @@ def test_identities_differ_by_folder_and_computer() -> None:
     assert windows_box.names_for("S-1-5-21-1-2-3-1002") != names
 
 
+def test_the_name_git_bash_shares_memory_under() -> None:
+    # Two names Git Bash 2.56.1 was seen to use on Windows.
+    library = b"..msys-2.0S5\0.."
+    assert windows_box.shared_name("C:\\Program Files\\Git\\usr\\bin\\msys-2.0.dll", library) == "msys-2.0S5-1888ae32e00d56aa"
+    other = "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\pytest-of-runneradmin\\pytest-0\\test_files_outside_the_workspa0\\home\\.ainir\\shell\\box\\run-rofe2aer\\git"
+    assert windows_box.shared_name(other + "\\usr\\bin\\msys-2.0.dll", library) == "msys-2.0S5-a6500c6a7dcbbcdc"
+
+
 # -- in the real box ---------------------------------------------------------------
 
 

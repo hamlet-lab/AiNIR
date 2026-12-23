@@ -274,6 +274,7 @@ class Access:  # pragma: no cover - Windows only
         self.group = str(state["group_sid"])
         self.common = identity(state["seed"], "every box")
         self.identities = [self.common]
+        self.shared_names: list[str] = []  # where Git Bash keeps what its programs share
 
     def folder(self, path: str, *, write: bool) -> None:
         """A workspace: open to a run that has this folder's identity."""
@@ -379,7 +380,7 @@ def start(
     status = base / "status"
     status.write_text("", encoding="utf-8")
     set_access(str(status), {access.group: [("A", "", MODIFY)]})
-    spec = {"argv": list(argv), "cwd": cwd, "environment": dict(environment), "identities": [*access.identities, own], "group": access.group}
+    spec = {"argv": list(argv), "cwd": cwd, "environment": dict(environment), "identities": [*access.identities, own], "group": access.group, "shared_names": access.shared_names}
     (base / "run.json").write_text(json.dumps(spec), encoding="utf-8")
     shutil.copyfile(windows_runner.__file__, base / "runner.py")
     for name in ("run.json", "runner.py"):
@@ -460,7 +461,20 @@ def own_git(root: str, cache: Path, folder: str, access: Access) -> str:  # prag
         os.makedirs(target, exist_ok=True)
         for name in names:
             os.link(os.path.join(parent, name), os.path.join(target, name))
+    library_path = os.path.join(folder, "usr", "bin", "msys-2.0.dll")
+    access.shared_names.append(shared_name(library_path, Path(library_path).read_bytes()))
     return folder
+
+
+def shared_name(path: str, library: bytes) -> str:
+    """The name under which the programs of one Git Bash find each other: the
+    library's version and a hash of the path it was loaded from."""
+
+    value = 0
+    for character in "\\??\\" + path:
+        value = (ord(character.upper()) + (value << 6) + (value << 16) - value) & 0xFFFFFFFFFFFFFFFF
+    version = re.search(rb"msys-2\.0S\d+", library)
+    return f"{version.group().decode() if version else 'msys-2.0S5'}-{value:016x}"
 
 
 def base_python() -> str:
