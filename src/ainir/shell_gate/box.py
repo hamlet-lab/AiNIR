@@ -94,7 +94,8 @@ def _toolchain_folders(environment: Mapping[str, str], home: str, workspace: str
                 candidate = os.path.join(parent, name)
                 if os.path.isdir(candidate):
                     found.setdefault(candidate)
-    return list(found)
+    # The home folder itself may be on PATH, too.
+    return [item for item in found if not _within(home, item) and not _within(workspace, item)]
 
 
 def _within(path: str, root: str) -> bool:
@@ -178,6 +179,15 @@ class Box:
 
     def _missing_protected(self) -> list[str]:
         if self.write:
+            for root in (self.workspace, *self.extra_roots):
+                for name in READ_ONLY_IN_WORKSPACE:
+                    # Protecting what a link leads to does not protect the
+                    # link: the command could put its own folder there.
+                    parts = name.split("/")
+                    for end in range(1, len(parts) + 1):
+                        path = os.path.join(root, *parts[:end])
+                        if os.path.islink(path):
+                            raise BoxError(f"{path} is a link, which the box could replace; put the real {'/'.join(parts[:end])} there")
             for name in _CREATE_EMPTY:
                 path = os.path.join(self.workspace, name)
                 if not os.path.lexists(path):
@@ -212,7 +222,7 @@ class Box:
         from .facts import LiveFacts
 
         seen = LiveFacts(roots=[self.workspace], gate_dir=self.gate_dir).git(self.workspace)
-        return not seen.get("problem") and not seen.get("odd_keys") and not seen.get("hooks")
+        return bool(seen.get("repository")) and not seen.get("problem") and not seen.get("odd_keys") and not seen.get("hooks")
 
     def _pinned(self) -> list[str]:
         """Folders on the way to something read-only, outermost first.  A

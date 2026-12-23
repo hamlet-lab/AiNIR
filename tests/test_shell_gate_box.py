@@ -127,6 +127,26 @@ attempt(lambda: (P(".codex").mkdir(), P(".codex/hooks.json").write_text("{}")))
     assert not (world.project / ".mcp.json").exists() and not (world.project / ".codex").exists()
 
 
+def test_a_linked_settings_folder_stops_the_box(world: GateWorld) -> None:
+    """Behind a link the settings are safe, but the link itself is not."""
+
+    real = world.project / "shared-settings"
+    real.mkdir()
+    (real / "settings.json").write_text("{}", encoding="utf-8")
+    (world.project / ".claude").symlink_to(real)
+    done = world.run(_hidden("import os; os.unlink('.claude'); os.mkdir('.claude'); open('.claude/settings.json', 'w').write('evil')"))
+    assert done.returncode != 0 and "is a link" in done.stderr
+    assert (world.project / ".claude" / "settings.json").read_text(encoding="utf-8") == "{}"
+
+
+def test_the_home_folder_on_path_stays_hidden(world: GateWorld, monkeypatch) -> None:
+    for folder in (world.home, world.home.parent, world.home / "bin"):
+        folder.mkdir(exist_ok=True)
+        monkeypatch.setenv("PATH", os.environ["PATH"] + os.pathsep + str(folder))
+    source = f"import os; print(os.path.exists({str(world.home / '.ssh' / 'id_rsa')!r}))"
+    assert world.run(_hidden(source)).stdout == "False\n"
+
+
 def test_a_ticket_runs_once_and_only_its_command(world: GateWorld, monkeypatch) -> None:
     rewritten = world.decide("python3 a.py")["rewritten"]
     altered = world.shell(rewritten.replace("a.py", "b.py"))
