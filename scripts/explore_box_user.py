@@ -86,12 +86,13 @@ def logon_sid(token):
 
 def runner(spec):
     """Runs as the box user."""
+    k.SetErrorMode(0x8003)
     token = H()
     ok(a.OpenProcessToken(k.GetCurrentProcess(), 0xF01FF, c.byref(token)), "open token")
     logon = logon_sid(token)
     use = token
     if spec["restrict"] is not None:
-        texts = [*([] if spec.get("station") else [logon]), *spec["restrict"]]
+        texts = [logon, *spec["restrict"]]
         arr = (SA * len(texts))(*[SA(sid(t).value, 0) for t in texts])
         new = H()
         n = D()
@@ -124,8 +125,6 @@ def runner(spec):
         k.SetHandleInformation(x, 1, 1)
     if spec.get("station"):
         u = c.WinDLL("user32", use_last_error=True)
-        dec(u.CreateWindowStationW, H, S, D, D, P)
-        dec(u.SetProcessWindowStation, w.BOOL, H)
         dec(u.CreateDesktopW, H, S, S, P, D, D, P)
         sd, n = P(), D()
         ok(a.ConvertStringSecurityDescriptorToSecurityDescriptorW("D:" + "".join(f"(A;;GA;;;{t})" for t in ["SY", *spec["own"]]) + "S:(ML;;NW;;;LW)", 1, c.byref(sd), c.byref(n)), "station sddl")
@@ -134,14 +133,11 @@ def runner(spec):
             _fields_ = [("n", D), ("sd", P), ("inherit", w.BOOL)]
 
         attributes = SAT(c.sizeof(SAT), sd, False)
-        name = f"ainir{os.getpid()}"
-        station = u.CreateWindowStationW(name, 0, 0x37F, c.byref(attributes))
-        ok(station, "station")
-        ok(u.SetProcessWindowStation(station), "set station")
-        ok(u.CreateDesktopW("box", None, None, 0, 0x1FF, c.byref(attributes)), "desktop")
-        si.desktop = name + "\\box"
+        ok(u.CreateDesktopW("box", None, None, 0, 0x10000000, c.byref(attributes)), "desktop")
+        si.desktop = "box"
     line = c.create_unicode_buffer(subprocess.list2cmdline(spec["argv"]))
     ok(a.CreateProcessAsUserW(use, spec["argv"][0], line, None, None, True, 0x400 | 0x08000000, block(spec["env"]), spec["cwd"], c.byref(si), c.byref(pi)), "CreateProcessAsUser")
+    k.SetErrorMode(0x8003)
     if k.WaitForSingleObject(pi.p, spec["timeout"] * 1000):
         k.TerminateProcess(pi.p, 99)
         print("\nTIMEOUT")
@@ -234,8 +230,8 @@ class SUBLAYER(c.Structure):
 
 def open_engine():
     """Filters of a dynamic session end with it, whatever happens here."""
-    global ENGINE
-    f = c.WinDLL("fwpuclnt")
+    global ENGINE, FWP
+    f = FWP = c.WinDLL("fwpuclnt")
     dec(f.FwpmEngineOpen0, D, S, D, P, P, c.POINTER(H))
     dec(f.FwpmEngineClose0, D, H)
     dec(f.FwpmFilterAdd0, D, H, P, P, c.POINTER(c.c_uint64))
@@ -286,8 +282,7 @@ def block_network(sddl, layers):
 def block_names(sddl, count, match):
     import uuid
 
-    f = c.WinDLL("fwpuclnt")
-    engine = ENGINE
+    f, engine = FWP, ENGINE
     sd, n = P(), D()
     ok(a.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, c.byref(sd), c.byref(n)), "sddl")
     blob = BLOB(n.value, sd)
@@ -395,11 +390,13 @@ print(json.dumps(out))''')
 
     users, auth = "S-1-5-32-545", "S-1-5-11"
     small = [everyone, restricted, users, wsid, account]
+    ac.set_access(sys.base_prefix, wsid, allow=ac.READ)
     others = f"O:SYG:SYD:(D;;CC;;;{account})" + "".join(f"(A;;CC;;;{x})" for x in ("WD", "AU", "BU", "RC", "AC", "S-1-15-2-2"))
     variants = {
         "all but the box": (small, 7936, 0, others),
-        "own window station": (small, 7936, 0, others),
         "names: interface only": (small, 7936, 0, others),
+        "names: not equal": (small, 7936, 0, others),
+        "own desktop": (small, 7936, 0, others),
     }
     container, _ = ac.profile("ainir.explore.net")
     ac.set_access(sys.base_prefix, container, allow=ac.READ)
@@ -432,7 +429,7 @@ print(json.dumps(out))''')
                 block_network(sddl, LAYERS)
             except OSError as exc:
                 print("FILTER", exc)
-        station = title != "all but the box"
+        station = title == "own desktop"
         if title.startswith("names: interface"):
             block_names(others, 1, 0)
         if title.startswith("names: not"):
@@ -466,6 +463,13 @@ print(json.dumps(out))''')
             else:
                 print(f"[{label}] rc={hex(code)} {time.time() - begun:.1f}s " + " / ".join(x for x in text.splitlines() if x.strip())[-500:])
 
+        run("hello", PYTHON, "-c", "print('hello')")
+        run("dns", PYTHON, "-c", "import socket; print('NAME LEAK', socket.gethostbyname('example.org'))")
+        if title.startswith("names"):
+            continue
+        if title == "all but the box":
+            for name in ("python311.dll", "python.exe", "Lib\\os.py"):
+                print(subprocess.run(["icacls", os.path.join(sys.base_prefix, name)], capture_output=True, text=True).stdout)
         run("payload", PYTHON, "payload.py", str(home), str(ws), str(port), str(os.getpid()), timeout=40)
         connect = "import socket; s=socket.create_connection((__import__('sys').argv[1], int(__import__('sys').argv[2])), 4); print('CONNECTED')"
         for label, sids in (("all but user", [x for x in restrict if x != account]), ("everyone", [everyone, users])):
