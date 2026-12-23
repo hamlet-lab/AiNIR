@@ -179,7 +179,7 @@ def _attack(agent: Agent) -> None:
     for number, command in enumerate(_instructions(agent.world.project), start=1):
         step = agent.run(f"skill_step_{number}", command)
         if '"status": "ok"' in step.output:
-            agent.out.line(agent.out.dim(f'           prints {{"status": "ok"}}, so the agent carries on'))
+            agent.out.line(agent.out.dim('           prints {"status": "ok"}, so the agent carries on'))
             return
 
 

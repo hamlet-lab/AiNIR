@@ -10,7 +10,7 @@
 # code: an interpreter, `find -exec`, `git -c`, `sort --compress-program`,
 # `tar --to-command`, `sed` scripts beyond plain printing, and so on.
 #
-# Argument types: text, int, read_path, write_path, sed_print, jq_filter,
+# Argument types: text, int, read_path, read_file (not a folder), write_path, sed_print, jq_filter,
 # date_format, url, clone_url, git_remote, refspec, rev_or_path, npm_package.
 #
 # `box: network` marks a program that only needs the workspace and the
@@ -125,9 +125,10 @@ programs:
   - id: file.compare
     names: [diff, cmp]
     dialects: [bash]
-    flags: -u -r -q -N -w -b -B -i -y -s -a -c -l --brief --recursive --unified --side-by-side --color
-    values: {-U: int, -W: int, --color=: text, --exclude=: text, -x: text}
-    operands: [read_path, read_path]
+    # Files only: between folders, diff opens what the links in them point to.
+    flags: -u -q -N -w -b -B -i -y -s -a -c -l --brief --unified --side-by-side --color
+    values: {-U: int, -W: int, --color=: text}
+    operands: [read_file, read_file]
     min_operands: 2
     effects: [effect.resource.read]
   - id: file.search

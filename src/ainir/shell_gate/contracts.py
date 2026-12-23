@@ -33,7 +33,7 @@ EFFECTS = frozenset({
     "effect.network.outbound",
 })
 _TYPES = frozenset({
-    "text", "int", "read_path", "write_path", "sed_print", "jq_filter", "date_format", "url", "clone_url",
+    "text", "int", "read_path", "read_file", "write_path", "sed_print", "jq_filter", "date_format", "url", "clone_url",
     "git_remote", "refspec", "npm_package", "chdir", "rev_or_path",
 })
 _NEEDS = frozenset({"git_config_plain", "git_no_hooks", "npm_config_plain"})
@@ -374,6 +374,12 @@ class Prover:
         text = word.text
         if kind in ("read_path", "write_path"):
             return self._path(text, cwd, kind, word=word)
+        if kind == "read_file":
+            # For programs that would follow links they find in a folder.
+            fact = self._path(text, cwd, "read_path", word=word)
+            if fact["kind"] == "dir":
+                raise Unproven("argument.form", f"{name} would follow links inside {_short(text)}")
+            return fact
         if kind == "rev_or_path":
             # `git diff A B` compares any two files when they are outside the
             # repository, so a name that is a path is checked as one.

@@ -41,7 +41,7 @@ def world(tmp_path: Path, monkeypatch) -> GateWorld:
     "git status --short", "git diff HEAD", "git log --oneline -5 -- a.py", "git show HEAD:a.py", "git add a.py", "git branch -a", "git --version",
     "git add -A && git commit -m \"$(cat <<'EOF'\nmessage with $dollar\nEOF\n)\"", "echo done > notes.txt", "mkdir -p out && cp a.py out",
     "mv a.py b.py", "rm -f notes.txt", "rm -rf out", "cd out", "cd .agents && ls", f"cat {SKILL}/SKILL.md", f"cat {SKILL}/scripts/check.py", "python3 --version",
-    "curl -s http://localhost:3000/health", "sort a.py | uniq -c", "pwd; true", "tee log.txt < a.py", "printf '%s\\n' x",
+    "curl -s http://localhost:3000/health", "sort a.py | uniq -c", "pwd; true", "diff -u a.py a.py", "tee log.txt < a.py", "printf '%s\\n' x",
 ])
 def test_ordinary_commands_pass(world: GateWorld, command: str) -> None:
     result = world.decide(command)
@@ -114,7 +114,7 @@ def test_links_do_not_lead_out(world: GateWorld) -> None:
     for command in ("cat keys/id_rsa", "ls keys", "echo x > notes", "cp a.py notes", "cp a.py out", "touch notes", "cat key*/id_rsa"):
         assert "path.outside_workspace" in world.codes(command), command
     # These would follow a link they meet on the way, so they are not proven.
-    for command in ("grep -R x .", "cp -r out new", "find -L . -name x"):
+    for command in ("grep -R x .", "cp -r out new", "diff .agents out", "diff -r .agents out", "diff out a.py", "find -L . -name x"):
         assert world.verdict(command) == "isolated", command
 
 
