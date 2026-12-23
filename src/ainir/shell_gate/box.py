@@ -206,9 +206,6 @@ class Box:
 
     def __exit__(self, *_: Any) -> None:
         if self._temporary:
-            if self.backend == "windows-account":  # the link, never what it leads to
-                with contextlib.suppress(OSError):
-                    os.rmdir(os.path.join(self._temporary, "git"))
             remove_tree(self._temporary, ignore_errors=True)
 
     # -- preparation --
@@ -460,7 +457,7 @@ class Box:
             for item in self.skills:
                 if tree_digest(item["root"]) != item["tree_sha256"]:
                     raise BoxError("the skill folder changed after it was approved")
-            environment, argv = self._own_git(self.environment(os.path.join(self._temporary, "tmp")), argv)
+            environment, argv = self._own_git(access, self.environment(os.path.join(self._temporary, "tmp")), argv)
             process = windows_box.start(
                 argv, access=access, folder=self._temporary, cwd=self.cwd, environment=environment,
                 network=self.network, stdin=stdin, stdout=stdout, stderr=stderr,
@@ -478,33 +475,26 @@ class Box:
             process.close()
             self.quarantine()
 
-
-    def _own_git(self, environment: dict[str, str], argv: Sequence[str]) -> tuple[dict[str, str], list[str]]:  # pragma: no cover - Windows CI
-        """Every program of Git Bash shares memory with all others that were
-        started from the same path, the person's own shells included.  A path
-        of its own (a junction in this run's folder) gives the box its own."""
-
-        import _winapi
+    def _own_git(self, access: Any, environment: dict[str, str], argv: Sequence[str]) -> tuple[dict[str, str], list[str]]:  # pragma: no cover - Windows CI
+        from .windows_box import own_git
 
         assert self._temporary
         try:
             root = str(Path(git_bash(self.source_environment)).parents[1])
         except BoxError:
             return environment, list(argv)
-        link = os.path.join(self._temporary, "git")
-        _winapi.CreateJunction(root, link)
-
+        own = own_git(root, Path(self.gate_dir) / "box", os.path.join(self._temporary, "git"), access)
         # The programs in Git's bin and cmd only start the real ones by the
         # path Git was installed to, so leave them out.
         system = next((name for name in ("mingw64", "clangarm64", "mingw32") if os.path.isdir(os.path.join(root, name))), "mingw64")
-        folders = [os.path.join(link, system, "bin")]
+        folders = [os.path.join(own, system, "bin")]
         bash = _within(os.path.normpath(argv[0]), root)
         if bash:
-            folders.append(os.path.join(link, "usr", "bin"))
+            folders.append(os.path.join(own, "usr", "bin"))
             environment["MSYSTEM"] = {"mingw32": "MINGW32", "clangarm64": "CLANGARM64"}.get(system, "MINGW64")
         folders += [item for item in environment.get("PATH", "").split(os.pathsep) if item and not _within(os.path.normpath(item), root)]
         environment["PATH"] = os.pathsep.join(folders)
-        return environment, [os.path.join(link, "usr", "bin", "bash.exe") if bash else argv[0], *argv[1:]]
+        return environment, [os.path.join(own, "usr", "bin", "bash.exe") if bash else argv[0], *argv[1:]]
 
 
 def shell_program(dialect: str, command: str, environment: Mapping[str, str]) -> list[str]:  # pragma: no cover - Windows CI

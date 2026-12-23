@@ -34,11 +34,13 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 import uuid
 
 from . import windows_runner
+from .trees import remove_tree
 from .windows_runner import INTEGRITY_LEVEL, Api, ProcessInformation, StartupInfo, check, declare, environment_block
 
 SETUP_VERSION = 1
@@ -404,6 +406,47 @@ def start(
             it.k.CloseHandle(job)
             raise
     return Process(started.process, job, base)
+
+
+def own_git(root: str, cache: Path, folder: str, access: Access) -> str:  # pragma: no cover - Windows only
+    """Git Bash for one run, at a path nobody else uses.
+
+    All programs of Git Bash that were installed to the same path share
+    memory, the person's own shells included, and Windows rightly keeps the
+    box out of theirs.  So its ``usr\\bin`` is copied once, each run gets hard
+    links to that copy, and the rest are junctions to the installed Git."""
+
+    import _winapi
+
+    library = os.stat(os.path.join(root, "usr", "bin", "msys-2.0.dll"))
+    mark = hashlib.sha256(f"{os.path.normcase(root)} {library.st_size} {library.st_mtime_ns}".encode()).hexdigest()[:12]
+    copy = cache / f"git-{mark}"
+    if not copy.is_dir():
+        making = Path(tempfile.mkdtemp(prefix="making-", dir=cache))
+        shutil.copytree(os.path.join(root, "usr", "bin"), making / "bin")
+        access.tools(str(making))
+        for old in cache.glob("git-*"):
+            remove_tree(old, ignore_errors=True)
+        try:
+            os.rename(making, copy)
+        except OSError:  # another run made it meanwhile
+            remove_tree(making, ignore_errors=True)
+    os.mkdir(folder)
+    access.tools(folder)
+    for name in os.listdir(root):
+        if name != "usr" and os.path.isdir(os.path.join(root, name)):
+            _winapi.CreateJunction(os.path.join(root, name), os.path.join(folder, name))
+    os.mkdir(os.path.join(folder, "usr"))
+    for name in os.listdir(os.path.join(root, "usr")):
+        if name != "bin" and os.path.isdir(os.path.join(root, "usr", name)):
+            _winapi.CreateJunction(os.path.join(root, "usr", name), os.path.join(folder, "usr", name))
+    source = str(copy / "bin")
+    for parent, _, names in os.walk(source):
+        target = os.path.join(folder, "usr", "bin", os.path.relpath(parent, source))
+        os.makedirs(target, exist_ok=True)
+        for name in names:
+            os.link(os.path.join(parent, name), os.path.join(target, name))
+    return folder
 
 
 def base_python() -> str:
@@ -854,5 +897,5 @@ def unblock_network(sid: str) -> None:  # pragma: no cover - Windows only
 
 __all__ = [
     "Access", "Process", "WindowsBoxError", "apply_request", "base_python", "edit_entries", "everyone_but", "finish_request", "identity", "is_administrator",
-    "load_state", "lock_file", "make_request", "names_for", "remove", "run_as_administrator", "set_access", "split_entries", "start", "state_path",
+    "load_state", "lock_file", "make_request", "names_for", "own_git", "remove", "run_as_administrator", "set_access", "split_entries", "start", "state_path",
 ]

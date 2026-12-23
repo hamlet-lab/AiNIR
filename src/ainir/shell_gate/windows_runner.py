@@ -26,7 +26,7 @@ import sys
 from typing import Any
 
 INTEGRITY_LEVEL = 7936  # between Low (4096) and Medium (8192)
-EVERYONE, USERS = "S-1-1-0", "S-1-5-32-545"
+EVERYONE, USERS, RESTRICTED = "S-1-1-0", "S-1-5-32-545", "S-1-5-12"
 _FAILED = 125
 
 _P, _D, _H, _S = c.c_void_p, c.c_uint32, c.c_void_p, c.c_wchar_p
@@ -127,9 +127,10 @@ class Api:  # pragma: no cover - Windows only
 def _box_token(api: Api, identities: list[str]) -> tuple[Any, str]:  # pragma: no cover - Windows only
     token = api.own_token(0xF01FF)
     logon = api.token_sid(token, 28, 8)
-    # Windows' own files are open to Everyone or Users, the desktop below to
-    # the logon.  The account itself is left out on purpose.
-    names = [logon, EVERYONE, USERS, *identities]
+    # Windows' own files are open to Everyone or Users, reading the registry
+    # to RESTRICTED, the desktop below to the logon.  The account itself is
+    # left out on purpose.
+    names = [logon, EVERYONE, USERS, RESTRICTED, *identities]
     limits = (SidAndAttributes * len(names))(*[SidAndAttributes(api.sid(name), 0) for name in names])
     box = _H()
     # 1: drop every privilege except being allowed to walk through folders.
