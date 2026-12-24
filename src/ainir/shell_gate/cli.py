@@ -53,6 +53,7 @@ def add_parser(sub: Any) -> None:
     action.add_argument("--apply", metavar="FILE", default=None, help="the administrator's part of a request")
     action.add_argument("--finish", metavar="FILE", default=None, help="take over a request that an administrator applied")
     action.add_argument("--remove-for", metavar="SID", default=None, help=argparse.SUPPRESS)
+    setup.add_argument("--opened", metavar="FILE", default=None, help=argparse.SUPPRESS)
 
     doctor = commands.add_parser("doctor", help="check the configuration, the box and the agent's settings")
     paths(doctor)
@@ -208,13 +209,14 @@ def _windows_setup(args: argparse.Namespace) -> int:  # pragma: no cover - Windo
         box.apply_request(Path(args.apply))
         return 0
     if args.remove_for:
-        box.remove(args.remove_for)
+        box.remove(args.remove_for, Path(args.opened))
         return 0
     if args.remove:
-        print("AiNIR will remove its two accounts, their network filter and the entries that hide your drives from them.")
-        code = _as_administrator(box, [*own, "--remove-for", current_user_sid()])
+        print("AiNIR will remove its two accounts, their network filter and every access entry it made for them.")
+        code = _as_administrator(box, [*own, "--remove-for", current_user_sid(), "--opened", str(box.opened_path())])
         if code == 0:
-            box.state_path().unlink(missing_ok=True)
+            for line in box.forget():
+                print(f"could not take back an entry on {line}")
             print("removed; commands that need the box are refused again")
         return code
     if args.finish:

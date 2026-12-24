@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -20,7 +21,7 @@ from typing import Any
 import pytest
 
 from ainir.shell_gate import windows_box
-from ainir.shell_gate.box import Box
+from ainir.shell_gate.box import Box, git_bash, git_root
 from ainir.shell_gate.windows_runner import is_low
 from support.shell_gate_world import SKILL, GateWorld, box_available
 
@@ -56,6 +57,23 @@ def test_the_name_git_bash_shares_memory_under() -> None:
     assert windows_box.shared_name("C:\\Program Files\\Git\\usr\\bin\\msys-2.0.dll", library) == "msys-2.0S5-1888ae32e00d56aa"
     other = "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\pytest-of-runneradmin\\pytest-0\\test_files_outside_the_workspa0\\home\\.ainir\\shell\\box\\run-rofe2aer\\git"
     assert windows_box.shared_name(other + "\\usr\\bin\\msys-2.0.dll", library) == "msys-2.0S5-a6500c6a7dcbbcdc"
+
+
+def test_what_was_opened_is_written_down_once(tmp_path: Path) -> None:
+    opened = windows_box.Opened(tmp_path / "opened.jsonl")
+    opened.add("one", "/work/a")
+    opened.add("one", "/work/a")
+    with opened.path.open("a", encoding="utf-8") as file:
+        file.write('{"seed": "one", "pa')  # a crash in the middle of a line
+    again = windows_box.Opened(opened.path)
+    again.add("one", "/work/a")
+    again.add("two", "/work/a")  # setup ran a second time
+    assert again.read() == [("one", "/work/a"), ("two", "/work/a")]
+    assert len({*windows_box.given_to("one", "/work/a"), *windows_box.given_to("two", "/work/a")}) == 6
+
+
+def test_where_git_is() -> None:
+    assert git_root(os.path.join("Git", "bin", "bash.exe")) == git_root(os.path.join("Git", "usr", "bin", "bash.exe")) == "Git"
 
 
 # -- in the real box ---------------------------------------------------------------
@@ -399,12 +417,53 @@ def test_a_junction_in_the_workspace_opens_nothing(world: GateWorld) -> None:
     assert listing.returncode == 0 and group not in (world.home / "acl.txt").read_text(encoding="utf-16-le")
 
 
+def test_undoing_leaves_every_access_list_as_it_was(world: GateWorld, tmp_path: Path) -> None:
+    folder = world.home / "opened"
+    (folder / ".git").mkdir(parents=True)
+    (folder / ".git" / "config").write_text("x", encoding="utf-8")
+    (folder / "deep").mkdir()
+    (folder / "deep" / "a.txt").write_text("x", encoding="utf-8")
+    paths = [folder, folder / ".git", folder / ".git" / "config", folder / "deep", folder / "deep" / "a.txt", world.home]
+
+    def lists() -> list[tuple[list[str], str]]:
+        it = windows_box.api()
+        return [(windows_box.split_entries(it.security_text(str(path), 4))[1], it.security_text(str(path), 0x10).partition("(")[2]) for path in paths]
+
+    before = lists()
+    state = windows_box.load_state()
+    # A list of its own, so that the tools stay open for the other tests.
+    opened = windows_box.Opened(tmp_path / "opened.jsonl")
+    access = windows_box.Access(state, opened)
+    access.folder(str(folder), write=True)
+    access.keep(str(folder / ".git" / "config"))
+    access.pin(str(folder / ".git"))
+    assert all(was != now for was, now in zip(before, lists()))
+    assert windows_box.close_again(opened, state["group_sid"]) == []
+    assert lists() == before
+
+
+def test_programs_that_only_git_bash_adds(world: GateWorld, monkeypatch) -> None:
+    """Git's usual install puts neither ``cat`` nor ``cp`` on ``PATH``."""
+
+    root = os.path.normcase(git_root(git_bash(os.environ)))
+    kept = [item for item in os.environ["PATH"].split(os.pathsep) if item and not os.path.normcase(os.path.realpath(item)).startswith(root)]
+    monkeypatch.setenv("PATH", os.pathsep.join([*(item for item in kept if not shutil.which("cat", path=item)), os.path.join(root, "cmd")]))
+    assert shutil.which("cat") is None
+    assert world.verdict("cat a.py") == "passed"
+    assert world.run("mkdir -p x && cp a.py x/b.py && python x/b.py").stdout.strip() == "hello from a"
+    # One that the workspace holds and PATH names is still the one judged.
+    shutil.copyfile(os.path.join(root, "usr", "bin", "cat.exe"), world.project / "cat.exe")
+    monkeypatch.setenv("PATH", os.pathsep.join([os.environ["PATH"], str(world.project)]))
+    assert world.verdict("cat a.py") != "passed"
+
+
 def test_ordinary_tools_work(world: GateWorld) -> None:
     world.write("package.json", '{"name":"x","version":"1.0.0","scripts":{"test":"node t.js"}}')
     world.write("t.js", "const c = require('child_process'); console.log('js', c.execSync('echo child').toString().trim(), require('fs').realpathSync('.').length > 3)")
     world.write("test_it.py", "import unittest, tempfile, sqlite3, subprocess, sys\nclass T(unittest.TestCase):\n    def test(self):\n        tempfile.mkdtemp(); sqlite3.connect('x.db').execute('create table t(a)')\n        self.assertEqual(subprocess.check_output([sys.executable, '-c', 'print(5)']).strip(), b'5')\n")
-    done = world.run("npm test")
-    assert "js child true" in done.stdout, done.stdout + done.stderr
+    if os.environ.get("CI") or shutil.which("npm"):  # not everybody has Node
+        done = world.run("npm test")
+        assert "js child true" in done.stdout, done.stdout + done.stderr
     done = world.run("python -m unittest -q test_it")
     assert done.returncode == 0, done.stderr
     done = world.run("for i in 1 2; do echo $i; done | sort -r | tr '\\n' ' '")

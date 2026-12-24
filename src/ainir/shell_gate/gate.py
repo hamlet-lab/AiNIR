@@ -15,7 +15,7 @@ import time
 from typing import Any, Mapping
 
 from .assess import assess
-from .box import Box, BoxError, cached_probe, is_busy
+from .box import Box, BoxError, bash_search_path, cached_probe, is_busy
 from .contracts import bundled_contracts
 from .facts import LiveFacts
 from .policy import GateConfig, GateConfigError
@@ -75,6 +75,7 @@ class Gate:
             roots=roots,
             gate_dir=str(self.config.gate_dir),
             read_paths=self.config.policy["read_paths"],
+            search_path=bash_search_path(os.environ) if dialect == "bash" else None,
             approvals=self.reviews,
             box_probe=lambda: cached_probe(self.config.gate_dir),
             box_busy=lambda: is_busy(self.config.gate_dir, workspace),

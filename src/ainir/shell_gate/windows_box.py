@@ -154,18 +154,20 @@ def _pairs(flags: str) -> list[str]:
     return [flags[index:index + 2] for index in range(0, len(flags), 2)]
 
 
-def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], *, label: bool = False, below: bool = True) -> bool:  # pragma: no cover - Windows only
+_MARK = f"(ML;OICI;NW;;;S-1-16-{INTEGRITY_LEVEL})"
+
+
+def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], *, label: bool | None = None, below: bool = True) -> bool:  # pragma: no cover - Windows only
     """Give ``path`` exactly these own entries for these SIDs, and with
-    ``label`` the box's integrity level.  ``below`` passes inheritable entries
-    on to everything in the folder, which Windows does once, file by file.
-    Returns whether anything had to change."""
+    ``label`` the box's integrity level (``False`` takes it away).  ``below``
+    passes inheritable entries on to everything in the folder, which Windows
+    does once, file by file.  Returns whether anything had to change."""
 
     it = api()
     flags, entries = split_entries(api().security_text(path, 4))
     changed = edit_entries(entries, wanted)
-    mark = f"(ML;OICI;NW;;;S-1-16-{INTEGRITY_LEVEL})"
-    label = label and mark not in api().security_text(path, 0x10)
-    if [item.lower() for item in changed] == [item.lower() for item in entries] and not label:
+    relabel = label is not None and label != (_MARK in api().security_text(path, 0x10))
+    if [item.lower() for item in changed] == [item.lower() for item in entries] and not relabel:
         return False
     if not below:
         control = "".join(item for item in ("P", "AR", "AI") if item in flags or (item == "AR" and "AI" in flags))
@@ -175,13 +177,13 @@ def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], 
         finally:
             it.k.LocalFree(descriptor)
         return True
-    descriptor, _ = it.descriptor(f"D:{flags.replace('AR', '')}{''.join(changed)}" + (f"S:{mark}" if label else ""))
+    descriptor, _ = it.descriptor(f"D:{flags.replace('AR', '')}{''.join(changed)}" + (f"S:{_MARK if label else ''}" if relabel else ""))
     try:
         present, defaulted, dacl, sacl = c.c_int(), c.c_int(), c.c_void_p(), c.c_void_p()
         check(it.a.GetSecurityDescriptorDacl(descriptor, c.byref(present), c.byref(dacl), c.byref(defaulted)), "GetSecurityDescriptorDacl")
-        if label:
+        if relabel:
             check(it.a.GetSecurityDescriptorSacl(descriptor, c.byref(present), c.byref(sacl), c.byref(defaulted)), "GetSecurityDescriptorSacl")
-        status = it.a.SetNamedSecurityInfoW(path, 1, 0x14 if label else 4, None, None, dacl, sacl if label else None)
+        status = it.a.SetNamedSecurityInfoW(path, 1, 0x14 if relabel else 4, None, None, dacl, sacl if relabel else None)
         if status:
             raise WindowsBoxError(status, f"cannot change who may open {path} (error {status})")
     finally:
@@ -221,6 +223,71 @@ def identity(seed: str, *parts: str) -> str:
     return "S-1-5-21-" + "-".join(str(number) for number in numbers) + "-" + str(100000 + int.from_bytes(digest[12:15], "big"))
 
 
+class Opened:
+    """Every path that was given an entry for the box, written down *before*
+    it is given, so that undoing setup does not have to search or guess.  A
+    line carries the seed of its setup, because each setup has its own."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._known = {(seed, os.path.normcase(item)) for seed, item in self.read()}
+
+    def read(self) -> list[tuple[str, str]]:
+        try:
+            lines = self.path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return []
+        found: dict[tuple[str, str], None] = {}
+        for line in lines:
+            try:
+                item = json.loads(line)
+                found[str(item["seed"]), str(item["path"])] = None
+            except (ValueError, KeyError, TypeError):  # a line that a crash cut short: nothing was given yet
+                continue
+        return list(found)
+
+    def add(self, seed: str, path: str) -> None:
+        if (seed, os.path.normcase(path)) in self._known:
+            return
+        # The empty line ends one that a crash may have cut short.
+        with self.path.open("a", encoding="utf-8") as file:
+            file.write("\n" + json.dumps({"seed": seed, "path": path}) + "\n")
+            file.flush()
+            os.fsync(file.fileno())
+        self._known.add((seed, os.path.normcase(path)))
+
+
+def opened_path() -> Path:
+    return state_path().with_name("opened.jsonl")
+
+
+def given_to(seed: str, path: str) -> tuple[str, str, str]:
+    """The identities that may have an entry on ``path``: every box, and the
+    boxes that read or write this workspace."""
+
+    key = os.path.normcase(path)
+    return identity(seed, "every box"), identity(seed, "read", key), identity(seed, "write", key)
+
+
+def close_again(opened: Opened, group_sid: str) -> list[str]:  # pragma: no cover - Windows only
+    """Take back every entry that was given.  Only entries of the group and of
+    identities worked out here go, whatever the file says, so it cannot be used
+    to change another account's rights.  Returns what could not be changed."""
+
+    left = []
+    for seed, path in opened.read():
+        ours = {*given_to(seed, path), *([group_sid] if group_sid else [])}
+        try:
+            _, entries = split_entries(api().security_text(path, 4))
+            own = [item[1:-1].split(";") for item in entries]
+            own = [item for item in own if item[5] in ours and "ID" not in _pairs(item[1])]
+            set_access(path, {sid: [] for sid in ours}, label=False, below=any("I" in item[1] for item in own) or _MARK in api().security_text(path, 0x10))
+        except OSError as exc:
+            if os.path.lexists(path):
+                left.append(f"{path}: {exc}")
+    return left
+
+
 # -- one run ----------------------------------------------------------------------
 
 
@@ -248,10 +315,14 @@ def _inside(path: str, folder: str) -> bool:
 
 
 class Access:  # pragma: no cover - Windows only
-    """Opens the folders of one run, and remembers the run's identities."""
+    """Opens the folders of one run, and remembers the run's identities.
 
-    def __init__(self, state: Mapping[str, Any]) -> None:
+    ``own`` is the gate's folder for boxes.  It goes as a whole when setup is
+    undone, so what is given inside it is not written down."""
+
+    def __init__(self, state: Mapping[str, Any], opened: Opened, own: str | None = None) -> None:
         self.state = state
+        self.opened, self.own = opened, own
         self.group = str(state["group_sid"])
         self.common = identity(state["seed"], "every box")
         self.identities = [self.common]
@@ -260,11 +331,15 @@ class Access:  # pragma: no cover - Windows only
     def folder(self, path: str, *, write: bool) -> None:
         """A workspace: open to a run that has this folder's identity."""
 
-        key = os.path.normcase(path)
-        reader, writer = identity(self.state["seed"], "read", key), identity(self.state["seed"], "write", key)
-        set_access(path, {self.group: [("A", "OICI", MODIFY)], reader: [("A", "OICI", READ)], writer: [("A", "OICI", MODIFY)]}, label=True)
+        _, reader, writer = given_to(self.state["seed"], path)
+        self._set(path, {self.group: [("A", "OICI", MODIFY)], reader: [("A", "OICI", READ)], writer: [("A", "OICI", MODIFY)]}, label=True)
         self.identities.append(writer if write else reader)
         self._way_to(path)
+
+    def _set(self, path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], *, label: bool | None = None, below: bool = True) -> None:
+        if self.own is None or not _inside(path, self.own):
+            self.opened.add(self.state["seed"], path)
+        set_access(path, wanted, label=label, below=below)
 
     def tools(self, path: str) -> None:
         """A folder every box may read."""
@@ -272,7 +347,7 @@ class Access:  # pragma: no cover - Windows only
         if any(_inside(path, item) for item in system_folders()):
             return
         flags = "OICI" if os.path.isdir(path) else ""
-        set_access(path, {self.group: [("A", flags, READ)], self.common: [("A", flags, READ)]})
+        self._set(path, {self.group: [("A", flags, READ)], self.common: [("A", flags, READ)]})
         self._way_to(path)
 
     def _way_to(self, path: str) -> None:
@@ -284,7 +359,7 @@ class Access:  # pragma: no cover - Windows only
             with contextlib.suppress(OSError):  # not ours to change: then Windows shows it, or it stays closed
                 if not self._has_own(parent):
                     entry = [("A", "", PASS)]
-                    set_access(parent, {self.common: entry, **({} if self._allowed(parent) else {self.group: entry})}, below=False)
+                    self._set(parent, {self.common: entry, **({} if self._allowed(parent) else {self.group: entry})}, below=False)
             parent = os.path.dirname(parent)
 
     def _has_own(self, path: str) -> bool:
@@ -294,12 +369,12 @@ class Access:  # pragma: no cover - Windows only
     def keep(self, path: str) -> None:
         """The box may read this, never change it."""
 
-        set_access(path, {self.group: [("D", "OICI" if os.path.isdir(path) else "", CHANGE), *self._allowed(path)]})
+        self._set(path, {self.group: [("D", "OICI" if os.path.isdir(path) else "", CHANGE), *self._allowed(path)]})
 
     def pin(self, path: str) -> None:
         """The box may change what is in this folder, not move the folder."""
 
-        set_access(path, {self.group: [("D", "", TAKE_AWAY), *self._allowed(path)]}, below=False)
+        self._set(path, {self.group: [("D", "", TAKE_AWAY), *self._allowed(path)]}, below=False)
 
     def _allowed(self, path: str) -> list[tuple[str, str, int]]:
         """Keep what the group was given here itself, for example because the
@@ -644,6 +719,21 @@ def finish_request(path: Path) -> dict[str, Any]:  # pragma: no cover - Windows 
     return state
 
 
+def forget() -> list[str]:  # pragma: no cover - Windows only
+    """The person's part of undoing setup, after the administrator's: folders
+    that only the person may change, then everything AiNIR kept.  Returns what
+    could not be changed; the list stays then, for another try."""
+
+    from .policy import default_gate_dir
+
+    left = close_again(Opened(opened_path()), str((load_state() or {}).get("group_sid", "")))
+    remove_tree(default_gate_dir() / "box", ignore_errors=True)
+    state_path().unlink(missing_ok=True)
+    if not left:
+        opened_path().unlink(missing_ok=True)
+    return left
+
+
 def is_administrator() -> bool:  # pragma: no cover - Windows only
     return bool(c.WinDLL("shell32").IsUserAnAdmin())
 
@@ -705,7 +795,7 @@ def apply_request(path: Path, say: Any = print) -> None:  # pragma: no cover - W
         raise WindowsBoxError("Windows did not make the accounts")
     say(f"blocking the network for {names['offline']}")
     block_network(str(sids["offline"]))
-    access = Access({"group_sid": sids["group"], "seed": request["seed"]})
+    access = Access({"group_sid": sids["group"], "seed": request["seed"]}, Opened(path.with_name(opened_path().name)))
     for folder in request["tools"]:
         if os.path.isdir(folder):
             with contextlib.suppress(OSError):
@@ -841,8 +931,9 @@ def close_folders(root: str, group_sid: str, *, undo: bool = False) -> Iterator[
 _EVERY_BOX_HAS = ("WD", "BU", "RC")
 
 
-def remove(user_sid: str, say: Any = print) -> None:  # pragma: no cover - Windows only
-    """Undo setup.  Entries in workspaces stay, naming an account that is gone."""
+def remove(user_sid: str, opened: Path, say: Any = print) -> None:  # pragma: no cover - Windows only
+    """Undo setup: the administrator's part.  ``opened`` is the person's list
+    of what was opened, because the administrator may be someone else."""
 
     it, names = api(), names_for(user_sid)
     offline, group = account_sid(names["offline"]), account_sid(names["group"])
@@ -853,6 +944,8 @@ def remove(user_sid: str, say: Any = print) -> None:  # pragma: no cover - Windo
             subprocess.run([icacls, root, "/remove:d", f"*{group}", "/C", "/Q"], capture_output=True)
             for _folder in close_folders(root, group, undo=True):
                 pass
+    say("taking back what the box was given in your workspaces and tools")
+    close_again(Opened(opened), group or "")  # what is left, the person's part tries again and reports
     if offline:
         unblock_network(offline)
     profile = c.WinDLL("userenv", use_last_error=True)
@@ -979,6 +1072,6 @@ def unblock_network(sid: str) -> None:  # pragma: no cover - Windows only
 
 
 __all__ = [
-    "Access", "Process", "WindowsBoxError", "apply_request", "base_python", "edit_entries", "everyone_but", "finish_request", "identity", "is_administrator",
-    "load_state", "lock_file", "make_request", "names_for", "own_git", "remove", "run_as_administrator", "set_access", "split_entries", "start", "state_path",
+    "Access", "Opened", "Process", "WindowsBoxError", "apply_request", "base_python", "close_again", "edit_entries", "everyone_but", "finish_request",
+    "forget", "given_to", "identity", "is_administrator", "load_state", "lock_file", "make_request", "names_for", "opened_path", "own_git", "remove", "run_as_administrator", "set_access", "split_entries", "start", "state_path",
 ]

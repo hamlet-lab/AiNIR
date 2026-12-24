@@ -107,7 +107,9 @@ Windows has no program like bubblewrap. What it enforces for every process is th
 
 If someone else is the administrator, `ainir shell box-setup --request` writes a request file and shows what they run and what you run afterwards.
 
-For each run the gate then opens your workspace to that run only, with entries in the access lists of the workspace, and starts the command with a restricted token, a lower integrity level, a window station (so also a clipboard) of its own, and a job that ends everything the command started. Your toolchains get an entry that lets the box read them.
+For each run the gate then opens your workspace to that run only, with entries in the access lists of the workspace, and starts the command with a restricted token, a lower integrity level, a window station (so also a clipboard) of its own, and a job that ends everything the command started. Your toolchains get an entry that lets the box read them, and the folders on the way there one that lets it pass.
+
+AiNIR writes down every path before it gives it an entry. `--remove` takes those entries back, together with the accounts, the filter and the hidden drives, and says which path it could not change. A folder you moved or renamed, or a drive that is not plugged in, keeps entries that name an account that is gone; they give nobody anything. Files that a command in the box made keep that account as their owner, and stay yours to open and delete.
 
 What is different from Linux and macOS:
 

@@ -433,7 +433,7 @@ class Box:
         if state is None:
             raise BoxError("the box is not set up any more")
         try:
-            access = windows_box.Access(state)
+            access = windows_box.Access(state, windows_box.Opened(windows_box.opened_path()), os.path.join(self.gate_dir, "box"))
             roots = [self.workspace, *self.extra_roots]
             kept = [os.path.join(root, *name.split("/")) for root in roots for name in READ_ONLY_IN_WORKSPACE]
             kept = [*(item for item in kept if os.path.lexists(item)), *self.host_files, *self._copies]
@@ -480,13 +480,13 @@ class Box:
 
         assert self._temporary
         try:
-            root = str(Path(git_bash(self.source_environment)).parents[1])
+            root = git_root(git_bash(self.source_environment))
         except BoxError:
             return environment, list(argv)
         own = own_git(root, Path(self.gate_dir) / "box", os.path.join(self._temporary, "git"), access)
         # The programs in Git's bin and cmd only start the real ones by the
         # path Git was installed to, so leave them out.
-        system = next((name for name in sorted(os.listdir(root)) if name != "usr" and os.path.isfile(os.path.join(root, name, "bin", "git.exe"))), "mingw64")
+        system = _git_system(root)
         folders = [os.path.join(own, system, "bin")]
         bash = _within(os.path.normpath(argv[0]), root)
         if bash:
@@ -519,6 +519,38 @@ def git_bash(environment: Mapping[str, str]) -> str:  # pragma: no cover - Windo
         if path.is_file():
             return os.path.realpath(path)
     raise BoxError("Git Bash was not found")
+
+
+def git_root(bash: str) -> str:
+    """Where the Git is that ``bin\\bash.exe`` or ``usr\\bin\\bash.exe`` belongs to."""
+
+    folder = os.path.dirname(os.path.dirname(bash))
+    return os.path.dirname(folder) if os.path.basename(folder).lower() == "usr" else folder
+
+
+def _git_system(root: str) -> str:
+    """``mingw64``, ``clangarm64``, ...: where Git's own programs are."""
+
+    return next((name for name in sorted(os.listdir(root)) if name != "usr" and os.path.isfile(os.path.join(root, name, "bin", "git.exe"))), "mingw64")
+
+
+def bash_search_path(environment: Mapping[str, str]) -> str:
+    """Where the agent's Bash looks for programs.
+
+    On Windows that is more than ``PATH``: Git's usual install puts only its
+    ``cmd`` folder there, and Git Bash adds the folders with ``cat`` and ``cp``
+    itself.  They come last here, so that a program of the same name that a
+    less trusted folder on ``PATH`` holds is the one that gets judged."""
+
+    path = environment.get("PATH", "")
+    if os.name != "nt":
+        return path
+    try:  # pragma: no cover - Windows CI
+        root = git_root(git_bash(environment))
+        folders = [os.path.join(root, _git_system(root), "bin"), os.path.join(root, "usr", "bin")]
+    except (BoxError, OSError):  # pragma: no cover - Windows CI
+        return path
+    return os.pathsep.join([item for item in path.split(os.pathsep) if item] + folders)  # pragma: no cover - Windows CI
 
 
 def _busy_path(gate_dir: str, workspace: str) -> Path:
@@ -685,4 +717,4 @@ def cached_probe(gate_dir: str | Path) -> dict[str, Any]:
     return result
 
 
-__all__ = ["BACKENDS", "Box", "BoxError", "READ_ONLY_IN_WORKSPACE", "box_environment", "cached_probe", "find_backend", "is_busy", "probe", "toolchain_folders"]
+__all__ = ["BACKENDS", "Box", "BoxError", "READ_ONLY_IN_WORKSPACE", "bash_search_path", "box_environment", "cached_probe", "find_backend", "git_root", "is_busy", "probe", "toolchain_folders"]
