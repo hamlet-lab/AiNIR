@@ -50,6 +50,11 @@ def test_handing_entries_down() -> None:
     closed = ["(D;OICIID;0xd0156;;;BOX)", *given]
     assert windows_box.inherit(opened, given, closed) == ["(A;;FA;;;OWN)", *closed, drive, theirs]
     assert windows_box.inherit(opened, given, []) == before
+    # Hiding the drive after a folder on it was opened leaves that folder open.
+    inside = ["(A;OICIID;0x1200a9;;;BOX)", theirs]
+    hidden = windows_box.inherit(inside, [], [drive], [inside[0], drive, theirs])
+    assert hidden == [inside[0], drive, theirs] == windows_box.inherit(hidden, [], [drive], [inside[0], drive, theirs])
+    assert windows_box.inherit(hidden, [drive], []) == inside
 
 
 def test_which_labels_let_the_box_write() -> None:
@@ -457,6 +462,27 @@ def test_undoing_leaves_every_access_list_as_it_was(world: GateWorld, tmp_path: 
     assert all(was != now for was, now in zip(before, lists()))
     assert windows_box.close_again(opened, state["group_sid"]) == []
     assert lists() == before
+
+
+@windows
+def test_hiding_a_drive_leaves_open_what_was_opened_on_it(tmp_path: Path) -> None:
+    deep = tmp_path / "drive" / "tools" / "bin"
+    deep.mkdir(parents=True)
+    (deep / "tool.exe").write_text("x", encoding="utf-8")
+    (tmp_path / "drive" / "other.txt").write_text("x", encoding="utf-8")
+    box = "S-1-5-21-1-2-3-100001"
+
+    def ours(path: Path) -> list[str]:
+        return [item[1] for item in windows_box.split_entries(windows_box.api().security_text(str(path), 4))[1] if box in item]
+
+    windows_box.set_access(str(deep.parent), {box: [("A", "OICI", windows_box.READ)]})
+    windows_box.set_access(str(tmp_path / "drive"), {box: [("D", "OICIIO", windows_box.FULL)]})
+    assert ours(tmp_path / "drive" / "other.txt") == ["D"]
+    (deep / "later.txt").write_text("x", encoding="utf-8")
+    for path in (deep.parent, deep, deep / "tool.exe", deep / "later.txt"):
+        assert ours(path) == ["A", "D"], path
+    windows_box.set_access(str(tmp_path / "drive"), {box: []})
+    assert ours(deep / "tool.exe") == ["A"] and ours(deep / "later.txt") == ["A"]
 
 
 def test_programs_that_only_git_bash_adds(world: GateWorld, monkeypatch) -> None:

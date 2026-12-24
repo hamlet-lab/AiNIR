@@ -85,6 +85,7 @@ def _extend(it: Any) -> None:  # pragma: no cover - Windows only
     it.crypt = crypt = c.WinDLL("crypt32", use_last_error=True)
     declare(a.SetKernelObjectSecurity, I, H, D, P)
     declare(a.ConvertToAutoInheritPrivateObjectSecurity, I, P, P, PP, P, c.c_ubyte, P)
+    declare(a.CreatePrivateObjectSecurityEx, I, P, P, PP, P, I, D, H, P)
     declare(a.DestroyPrivateObjectSecurity, I, PP)
     declare(a.LookupAccountNameW, I, S, S, P, PD, P, PD, PD)
     declare(a.CreateProcessWithLogonW, I, S, S, S, D, S, P, D, P, S, P, P)
@@ -209,19 +210,32 @@ def handed_down(entries: Sequence[str], sids: Iterable[str], *, folder: bool) ->
     return found
 
 
-def inherit(entries: Sequence[str], old: Sequence[str], new: Sequence[str]) -> list[str]:
-    """``entries`` of a file after its folder hands down ``new`` in place of
-    ``old``.  Every other entry stays as it is, and what comes from the
-    nearest folder comes first, as Windows orders it."""
+def inherit(entries: Sequence[str], old: Sequence[str], new: Sequence[str], order: Sequence[str] | None = None) -> list[str]:
+    """``entries`` of a file after a folder above hands down ``new`` in place
+    of ``old``.  Every other entry stays as it is.  ``order`` is all that a new
+    file there would inherit: what comes from a nearer folder comes first, and
+    Windows stops at the first entry that decides."""
 
     own = [item for item in entries if "ID" not in _pairs(item[1:-1].split(";")[1])]
-    inherited = [item for item in entries if item not in own]
-    if new and inherited[:len(new)] == list(new):
-        return list(entries)  # made since, or by a run that was cut off
+    inherited = [item for item in entries if "ID" in _pairs(item[1:-1].split(";")[1])]
     for item in old:
-        if item in inherited:
+        if item not in new and item in inherited:
             inherited.remove(item)
-    return [*own, *new, *inherited]
+    place, missing = 0, list(new)
+    for item in new if order is None else order:
+        if item in missing:
+            missing.remove(item)
+            if inherited[place:place + 1] != [item]:
+                if item in old and item in inherited:
+                    inherited.remove(item)
+                inherited.insert(place, item)
+            place += 1
+        elif item in inherited[place:]:
+            place = inherited.index(item, place) + 1
+    return [*own, *missing, *inherited]
+
+
+_RIGHTS = (c.c_uint32 * 4)(0x120089, 0x120116, 0x1200A0, FULL)  # what read, write, execute and all mean for a file
 
 
 def _marked(above: Any, own: Any, folder: bool) -> list[str]:  # pragma: no cover - Windows only
@@ -229,12 +243,37 @@ def _marked(above: Any, own: Any, folder: bool) -> list[str]:  # pragma: no cove
     from the folder above.  Windows can tell by comparing the two."""
 
     it, found = api(), c.c_void_p()
-    rights = (c.c_uint32 * 4)(0x120089, 0x120116, 0x1200A0, FULL)  # what read, write, execute and all mean for a file
-    check(it.a.ConvertToAutoInheritPrivateObjectSecurity(above, own, c.byref(found), None, folder, rights), "finding the inherited entries")
+    check(it.a.ConvertToAutoInheritPrivateObjectSecurity(above, own, c.byref(found), None, folder, _RIGHTS), "finding the inherited entries")
     try:
         return split_entries(it.descriptor_text(found, 4))[1]
     finally:
         it.a.DestroyPrivateObjectSecurity(c.byref(found))
+
+
+def _order(entries: Sequence[str], new: Sequence[str], folder: bool) -> list[str]:  # pragma: no cover - Windows only
+    """What Windows lets a new file or folder inherit from ``entries``, among
+    which are the ones that become ``new``."""
+
+    def handed(item: str) -> bool:
+        return bool({"OI", "CI"} & set(_pairs(item[1:-1].split(";")[1])))
+
+    sids = {item[1:-1].split(";")[5] for item in new}
+    ours = [number for number, item in enumerate(entries) if handed(item) and item[1:-1].split(";")[5] in sids]
+    if not ours or not any(handed(item) and item[1:-1].split(";")[5] not in sids for item in entries[:ours[-1]]):
+        return list(new)
+    it, found = api(), c.c_void_p()
+    above, _ = it.descriptor(f"D:ARAI{''.join(entries)}")
+    token = it.own_token(8)
+    try:
+        # 0x1: mark what is inherited.  0x18: this makes nothing, so no checks.
+        check(it.a.CreatePrivateObjectSecurityEx(above, None, c.byref(found), None, folder, 0x19, token, _RIGHTS), "finding what a file inherits")
+        try:
+            return split_entries(it.descriptor_text(found, 4))[1]
+        finally:
+            it.a.DestroyPrivateObjectSecurity(c.byref(found))
+    finally:
+        it.k.CloseHandle(token)
+        it.k.LocalFree(above)
 
 
 def _as_windows_writes(entries: Sequence[str]) -> list[str]:  # pragma: no cover - Windows only
@@ -280,22 +319,26 @@ def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int | st
             flags += "AI"  # from now on, Windows marks what new files inherit
             changed, pairs = plan()
         # The folder itself comes last: a run that is cut off starts again.
-        seen = _hand_down(path, found, pairs, label if relabel else None, set()) if below else set()
+        orders = {folder: _order(changed, new, folder) for folder, (_, new) in pairs.items()} if below else {}
+        seen = _hand_down(path, found, pairs, orders, label if relabel else None, set()) if below else set()
         top.write(flags, changed, (_MARK if label else "") if relabel else None)
         if below:
-            _hand_down(path, found, pairs, label if relabel else None, seen)  # what was made in it meanwhile
+            _hand_down(path, found, pairs, orders, label if relabel else None, seen)  # what was made in it meanwhile
     return True
 
 
-def _hand_down(top: str, above: Any, pairs: Mapping[bool, tuple[list[str], list[str]]], label: bool | None, seen: set[str]) -> set[str]:  # pragma: no cover - Windows only
+def _hand_down(
+    top: str, above: Any, pairs: Mapping[bool, tuple[list[str], list[str]]], orders: Mapping[bool, list[str]], label: bool | None, seen: set[str],
+) -> set[str]:  # pragma: no cover - Windows only
     """Every folder is changed before it is listed, so a file made meanwhile
     either is in the listing or already has the entries.  ``above`` is the
-    descriptor that ``top`` had.  Returns the names in ``top``."""
+    descriptor that ``top`` had, ``orders`` what its files will inherit.
+    Returns the names in ``top``."""
 
     names: set[str] = set()
-    waiting = [(top, above, True)]
+    waiting = [(top, above, True, orders)]
     while waiting:
-        parent, above, listed = waiting.pop()
+        parent, above, listed, orders = waiting.pop()
         try:
             with os.scandir(parent) as found:
                 items = list(found)
@@ -309,16 +352,18 @@ def _hand_down(top: str, above: Any, pairs: Mapping[bool, tuple[list[str], list[
             with contextlib.suppress(OSError):  # not ours to change, or gone
                 about = item.stat(follow_symlinks=False)
                 folder = bool(about.st_file_attributes & 0x10)  # type: ignore[attr-defined]
-                own, inside = _take(item.path, folder, above, *pairs[folder], label, listed)
+                own, entries, inside = _take(item.path, folder, above, *pairs[folder], orders[folder], label, listed)
                 # A link stands for another place, which has its own list.
                 if folder and not about.st_reparse_tag & 0x20000000 and (inside or label is not None):  # type: ignore[attr-defined]
-                    waiting.append((item.path, own, inside))
+                    waiting.append((item.path, own, inside, {kind: _order(entries, new, kind) if inside else new for kind, (_, new) in pairs.items()}))
     return names
 
 
-def _take(path: str, folder: bool, above: Any, old: Sequence[str], new: Sequence[str], label: bool | None, listed: bool) -> tuple[Any, bool]:  # pragma: no cover - Windows only
-    """Returns the descriptor ``path`` had, and whether what is inside takes
-    entries from above, too."""
+def _take(
+    path: str, folder: bool, above: Any, old: Sequence[str], new: Sequence[str], order: Sequence[str], label: bool | None, listed: bool,
+) -> tuple[Any, list[str], bool]:  # pragma: no cover - Windows only
+    """Returns the descriptor ``path`` had, the entries it has now, and
+    whether what is inside takes entries from above, too."""
 
     with _Guarded(path) as file:
         found, flags, entries, mark = file.read()
@@ -327,7 +372,7 @@ def _take(path: str, folder: bool, above: Any, old: Sequence[str], new: Sequence
         if inside and old != new:
             if "AI" not in flags:
                 flags, entries = flags + "AI", _marked(above, found, folder)
-            changed = inherit(entries, old, new)
+            changed = inherit(entries, old, new, order)
         given = _MARK.replace("OICI", "OICIID" if folder else "ID")
         relabel = None
         if label and "(ML;" not in mark:
@@ -338,7 +383,7 @@ def _take(path: str, folder: bool, above: Any, old: Sequence[str], new: Sequence
             changed = None
         if changed is not None or relabel is not None:
             file.write(flags, changed, relabel)
-    return found, inside
+    return found, entries if changed is None else changed, inside
 
 
 def close_moved(path: str, workspace: str) -> None:  # pragma: no cover - Windows only
@@ -358,9 +403,9 @@ def close_moved(path: str, workspace: str) -> None:  # pragma: no cover - Window
         above = api().descriptor_of(handle)
     finally:
         api().k.CloseHandle(handle)
-    found, inside = _take(path, folder, above, *pairs[folder], False, True)
+    found, _, inside = _take(path, folder, above, *pairs[folder], [], False, True)
     if folder and inside and not about.st_reparse_tag & 0x20000000:  # type: ignore[attr-defined]
-        _hand_down(path, found, pairs, False, set())
+        _hand_down(path, found, pairs, {False: [], True: []}, False, set())
 
 
 # -- what setup leaves behind -----------------------------------------------------
