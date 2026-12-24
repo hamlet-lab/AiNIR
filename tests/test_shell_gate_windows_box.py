@@ -68,7 +68,8 @@ def test_what_was_opened_is_written_down_once(tmp_path: Path) -> None:
     again = windows_box.Opened(opened.path)
     again.add("one", "/work/a")
     again.add("two", "/work/a")  # setup ran a second time
-    assert again.read() == [("one", "/work/a"), ("two", "/work/a")]
+    again.add("", "/gate/box")
+    assert again.read() == [("one", "/work/a"), ("two", "/work/a")] and again.boxes() == ["/gate/box"]
     assert len({*windows_box.given_to("one", "/work/a"), *windows_box.given_to("two", "/work/a")}) == 6
 
 

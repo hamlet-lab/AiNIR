@@ -226,13 +226,14 @@ def identity(seed: str, *parts: str) -> str:
 class Opened:
     """Every path that was given an entry for the box, written down *before*
     it is given, so that undoing setup does not have to search or guess.  A
-    line carries the seed of its setup, because each setup has its own."""
+    line carries the seed of its setup, because each setup has its own; one
+    without a seed is a folder that holds only the gate's boxes."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._known = {(seed, os.path.normcase(item)) for seed, item in self.read()}
+        self._known = {(seed, os.path.normcase(item)) for seed, item in self._lines()}
 
-    def read(self) -> list[tuple[str, str]]:
+    def _lines(self) -> list[tuple[str, str]]:
         try:
             lines = self.path.read_text(encoding="utf-8").splitlines()
         except FileNotFoundError:
@@ -245,6 +246,12 @@ class Opened:
             except (ValueError, KeyError, TypeError):  # a line that a crash cut short: nothing was given yet
                 continue
         return list(found)
+
+    def read(self) -> list[tuple[str, str]]:
+        return [(seed, path) for seed, path in self._lines() if seed]
+
+    def boxes(self) -> list[str]:
+        return [path for seed, path in self._lines() if not seed]
 
     def add(self, seed: str, path: str) -> None:
         if (seed, os.path.normcase(path)) in self._known:
@@ -323,6 +330,8 @@ class Access:  # pragma: no cover - Windows only
     def __init__(self, state: Mapping[str, Any], opened: Opened, own: str | None = None) -> None:
         self.state = state
         self.opened, self.own = opened, own
+        if own is not None:
+            opened.add("", own)
         self.group = str(state["group_sid"])
         self.common = identity(state["seed"], "every box")
         self.identities = [self.common]
@@ -724,10 +733,10 @@ def forget() -> list[str]:  # pragma: no cover - Windows only
     that only the person may change, then everything AiNIR kept.  Returns what
     could not be changed; the list stays then, for another try."""
 
-    from .policy import default_gate_dir
-
-    left = close_again(Opened(opened_path()), str((load_state() or {}).get("group_sid", "")))
-    remove_tree(default_gate_dir() / "box", ignore_errors=True)
+    opened = Opened(opened_path())
+    left = close_again(opened, str((load_state() or {}).get("group_sid", "")))
+    for folder in opened.boxes():
+        remove_tree(folder, ignore_errors=True)
     state_path().unlink(missing_ok=True)
     if not left:
         opened_path().unlink(missing_ok=True)
