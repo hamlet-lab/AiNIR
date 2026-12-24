@@ -162,9 +162,9 @@ _MARK = f"(ML;OICI;NW;;;S-1-16-{INTEGRITY_LEVEL})"
 class _Guarded:  # pragma: no cover - Windows only
     """The access list and integrity label of one file, folder or link."""
 
-    def __init__(self, path: str, *, label: bool) -> None:
+    def __init__(self, path: str) -> None:
         self.path = path
-        self._handle = api().open_guarded(path, 0x60000 | (0x80000 if label else 0))  # read and change the list, and the label
+        self._handle = api().open_guarded(path, 0x20000)  # only read: not everybody may change it, or needs to
 
     def __enter__(self) -> "_Guarded":
         return self
@@ -185,7 +185,11 @@ class _Guarded:  # pragma: no cover - Windows only
         what = (0 if entries is None else 4) | (0 if label is None else 0x10)
         descriptor, _ = api().descriptor(text)
         try:
-            check(api().a.SetKernelObjectSecurity(self._handle, what, descriptor), f"changing who may open {self.path}")
+            handle = api().open_guarded(self.path, (0 if entries is None else 0x40000) | (0 if label is None else 0x80000))
+            try:
+                check(api().a.SetKernelObjectSecurity(handle, what, descriptor), f"changing who may open {self.path}")
+            finally:
+                api().k.CloseHandle(handle)
         finally:
             api().k.LocalFree(descriptor)
 
@@ -255,7 +259,7 @@ def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int | st
         after = _as_windows_writes(edit_entries(entries, wanted))
         return after, {folder: (handed_down(entries, wanted, folder=folder), handed_down(after, wanted, folder=folder)) for folder in (False, True)}
 
-    with _Guarded(path, label=label is not None) as top:
+    with _Guarded(path) as top:
         found, flags, entries, mark = top.read()
         if flags.endswith(_NO_LIST):
             raise WindowsBoxError(f"{path} has no access list, so everybody may change it")
@@ -316,7 +320,7 @@ def _take(path: str, folder: bool, above: Any, old: Sequence[str], new: Sequence
     """Returns the descriptor ``path`` had, and whether what is inside takes
     entries from above, too."""
 
-    with _Guarded(path, label=label is not None) as file:
+    with _Guarded(path) as file:
         found, flags, entries, mark = file.read()
         inside = listed and not flags.startswith("P") and not flags.endswith(_NO_LIST)
         changed = None
@@ -556,7 +560,7 @@ class Access:  # pragma: no cover - Windows only
         folder is a workspace too."""
 
         _, entries = split_entries(api().security_text(path, 4))
-        found = []
+        found: list[tuple[str, str, int | str]] = []
         for item in entries:
             kind, flags, mask, _, _, sid = item[1:-1].split(";")[:6]
             if sid == self.group and kind == wanted and "ID" not in _pairs(flags):
@@ -620,7 +624,7 @@ def start(
     try:
         access.tools(os.path.dirname(python))
     except OSError as exc:
-        raise WindowsBoxError(f"the box account may not use the Python in {os.path.dirname(python)}; run 'ainir shell box-setup' again") from exc
+        raise WindowsBoxError(f"the box account may not use the Python in {os.path.dirname(python)}; run 'ainir shell box-setup' again ({exc})") from exc
     account = state["accounts"]["online" if network else "offline"]
 
     close_desktop(access.common)
@@ -973,8 +977,10 @@ def apply_request(path: Path, say: Any = print) -> None:  # pragma: no cover - W
     access = Access({"group_sid": sids["group"], "seed": request["seed"]}, Opened(path.with_name(opened_path().name)))
     for folder in request["tools"]:
         if os.path.isdir(folder):
-            with contextlib.suppress(OSError):
+            try:
                 access.tools(os.path.realpath(folder))
+            except OSError as exc:
+                say(f"cannot open {folder} to the box: {exc}")
     for root, system in fixed_drives():
         if system not in _WITH_LISTS:
             say(f"{root} is {system}, which has no access lists: the box can read what is there")
