@@ -266,7 +266,8 @@ def _order(entries: Sequence[str], new: Sequence[str], folder: bool) -> list[str
     token = it.own_token(8)
     try:
         # 0x1: mark what is inherited.  0x18: this makes nothing, so no checks.
-        check(it.a.CreatePrivateObjectSecurityEx(above, None, c.byref(found), None, folder, 0x19, token, _RIGHTS), "finding what a file inherits")
+        if not it.a.CreatePrivateObjectSecurityEx(above, None, c.byref(found), None, folder, 0x19, token, _RIGHTS):
+            return list(new)  # first, so that at least a refusal holds
         try:
             return split_entries(it.descriptor_text(found, 4))[1]
         finally:
