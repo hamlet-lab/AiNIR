@@ -103,7 +103,7 @@ Windows has no program like bubblewrap. What it enforces for every process is th
 
 - two local accounts with random passwords that only your Windows account can decrypt. They cannot sign in over the network, as a service or as a task, and do not show on the sign-in screen. One is for the box, the other only for network tasks you signed;
 - a filter in Windows' own firewall engine that blocks every connection and every open port of the first account. It names the account, not a program, and a process cannot give up its account;
-- an entry on each fixed drive that hides it from both accounts. Windows writes it to every file that inherits from the drive's root; on GitHub's well-filled Windows machines all of setup took 5 to 10 minutes. Setup also closes to them the few folders that Windows lets every program write to, and lists them, so that a run cannot leave something there for the next.
+- an entry on each fixed drive that hides it from both accounts. AiNIR hands it down to every file that inherits from the drive's root, and changes no other entry there; on GitHub's well-filled Windows machines all of setup took 5 to 10 minutes. Setup also closes to them the few folders that Windows lets every program write to, and lists them, so that a run cannot leave something there for the next.
 
 If someone else is the administrator, `ainir shell box-setup --request` writes a request file and shows what they run and what you run afterwards.
 
@@ -118,7 +118,7 @@ What is different from Linux and macOS:
 - **Drives without access lists.** The box can read what is on a FAT or exFAT drive, or on a drive added after setup. Run setup again for a new fixed drive.
 - **Approved skills run from their own folder**, checked just before they start, as on macOS.
 - **Folders a program opens to everyone later.** Setup closes what it finds that day. If you install something that lets every program write to a folder of its own, run setup again.
-- The first run in a workspace takes longer, because Windows writes the entries file by file.
+- The first run in a workspace takes longer, because the entries are written file by file.
 
 ## Why not a list of dangerous commands
 

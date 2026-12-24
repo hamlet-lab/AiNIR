@@ -467,7 +467,7 @@ class Box:
                 argv, access=access, folder=self._temporary, cwd=self.cwd, environment=environment,
                 network=self.network, stdin=stdin, stdout=stdout, stderr=stderr,
             )
-        except windows_box.WindowsBoxError as exc:
+        except OSError as exc:
             raise BoxError(str(exc)) from exc
         try:
             return process.wait(timeout)

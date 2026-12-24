@@ -87,7 +87,8 @@ class Api:  # pragma: no cover - Windows only
         declare(a.GetSecurityDescriptorDacl, c.c_int, _P, c.POINTER(c.c_int), PP, c.POINTER(c.c_int))
         declare(a.GetSecurityDescriptorSacl, c.c_int, _P, c.POINTER(c.c_int), PP, c.POINTER(c.c_int))
         declare(a.ConvertSecurityDescriptorToStringSecurityDescriptorW, c.c_int, _P, _D, _D, PP, PD)
-        declare(a.GetNamedSecurityInfoW, _D, _S, c.c_int, _D, PP, PP, PP, PP, PP)
+        declare(a.GetKernelObjectSecurity, c.c_int, _H, _D, _P, _D, PD)
+        declare(k.CreateFileW, _H, _S, _D, _D, _P, _D, _D, _H)
         declare(a.SetNamedSecurityInfoW, _D, _S, c.c_int, _D, _P, _P, _P, _P)
         declare(k.GetCurrentProcess, _H)
         declare(k.LocalFree, _P, _P)
@@ -132,21 +133,44 @@ class Api:  # pragma: no cover - Windows only
         return value, size.value
 
 
+    def open_guarded(self, path: str, access: int) -> int:
+        """A handle to the access list and label of a file, folder or link:
+        the thing itself, not what a link leads to."""
+
+        name = path if path.startswith("\\\\") else "\\\\?\\" + path  # also for paths over 260 characters
+        handle = self.k.CreateFileW(name, access, 7, None, 3, 0x02200000, None)
+        if handle in (None, _P(-1).value):
+            code = c.get_last_error()
+            raise OSError(code, f"cannot read or change who may open {path} (error {code})")
+        return int(handle)
+
+    def guard_of(self, handle: int) -> tuple[str, str]:
+        """The access list and integrity label as text, as they are stored.
+        GetNamedSecurityInfo guesses which entries of older files are
+        inherited, and does not always guess right."""
+
+        size = _D()
+        self.a.GetKernelObjectSecurity(handle, 0x14, None, 0, c.byref(size))
+        found = c.create_string_buffer(size.value)
+        check(self.a.GetKernelObjectSecurity(handle, 0x14, found, size, c.byref(size)), "reading an access list")
+        return self.descriptor_text(found, 4), self.descriptor_text(found, 0x10)
+
+    def descriptor_text(self, descriptor: Any, what: int) -> str:
+        text = _P()
+        check(self.a.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, what, c.byref(text), None), "reading an access list")
+        try:
+            return c.wstring_at(text)
+        finally:
+            self.k.LocalFree(text)
+
     def security_text(self, path: str, what: int) -> str:
         """The access list (4) or integrity label (0x10) of a file as text."""
 
-        descriptor, text = _P(), _P()
-        status = self.a.GetNamedSecurityInfoW(path, 1, what, None, None, None, None, c.byref(descriptor))
-        if status:
-            raise OSError(status, f"cannot read who may open {path} (error {status})")
+        handle = self.open_guarded(path, 0x20000)
         try:
-            check(self.a.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, what, c.byref(text), None), f"reading the access list of {path}")
-            try:
-                return c.wstring_at(text)
-            finally:
-                self.k.LocalFree(text)
+            return self.guard_of(handle)[0 if what == 4 else 1]
         finally:
-            self.k.LocalFree(descriptor)
+            self.k.CloseHandle(handle)
 
     def low_folders(self, top: str) -> Iterator[str]:
         """Folders under ``top`` that Windows lets programs below the box

@@ -83,9 +83,7 @@ def _extend(it: Any) -> None:  # pragma: no cover - Windows only
     a, k = it.a, it.k
     it.n = n = c.WinDLL("netapi32")
     it.crypt = crypt = c.WinDLL("crypt32", use_last_error=True)
-    declare(a.GetKernelObjectSecurity, I, H, D, P, D, PD)
     declare(a.SetKernelObjectSecurity, I, H, D, P)
-    declare(k.CreateFileW, H, S, D, D, P, D, D, H)
     declare(a.LookupAccountNameW, I, S, S, P, PD, P, PD, PD)
     declare(a.CreateProcessWithLogonW, I, S, S, S, D, S, P, D, P, S, P, P)
     declare(a.LsaOpenPolicy, D, P, P, D, PP)
@@ -160,17 +158,11 @@ _MARK = f"(ML;OICI;NW;;;S-1-16-{INTEGRITY_LEVEL})"
 
 
 class _Guarded:  # pragma: no cover - Windows only
-    """The access list and integrity label of one file, folder or link: the
-    thing itself, not what a link leads to."""
+    """The access list and integrity label of one file, folder or link."""
 
     def __init__(self, path: str, *, label: bool) -> None:
         self.path = path
-        name = path if path.startswith("\\\\") else "\\\\?\\" + path  # also for paths over 260 characters
-        # Read and change the list, and the label.  Shared with everybody; the link itself.
-        self._handle = api().k.CreateFileW(name, 0x60000 | (0x80000 if label else 0), 7, None, 3, 0x02200000, None)
-        if self._handle in (None, c.c_void_p(-1).value):
-            code = c.get_last_error()
-            raise WindowsBoxError(code, f"cannot change who may open {path} (error {code})")
+        self._handle = api().open_guarded(path, 0x60000 | (0x80000 if label else 0))  # read and change the list, and the label
 
     def __enter__(self) -> "_Guarded":
         return self
@@ -179,11 +171,7 @@ class _Guarded:  # pragma: no cover - Windows only
         api().k.CloseHandle(self._handle)
 
     def read(self) -> tuple[str, str]:
-        size = c.c_uint32()
-        api().a.GetKernelObjectSecurity(self._handle, 0x14, None, 0, c.byref(size))
-        found = c.create_string_buffer(size.value)
-        check(api().a.GetKernelObjectSecurity(self._handle, 0x14, found, size, c.byref(size)), f"reading who may open {self.path}")
-        return _text_of(found, 4), _text_of(found, 0x10)
+        return api().guard_of(self._handle)
 
     def write(self, flags: str, entries: Sequence[str] | None, label: str | None) -> None:
         # AR asks Windows to keep the AI flag; without it the flag is lost.
@@ -195,15 +183,6 @@ class _Guarded:  # pragma: no cover - Windows only
             check(api().a.SetKernelObjectSecurity(self._handle, what, descriptor), f"changing who may open {self.path}")
         finally:
             api().k.LocalFree(descriptor)
-
-
-def _text_of(descriptor: Any, what: int) -> str:  # pragma: no cover - Windows only
-    text = c.c_void_p()
-    check(api().a.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, what, c.byref(text), None), "reading an access list")
-    try:
-        return c.wstring_at(text)
-    finally:
-        api().k.LocalFree(text)
 
 
 _NO_LIST = "NO_ACCESS_CONTROL"  # Windows' text for "open to everybody, there is no list"
@@ -255,7 +234,7 @@ def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], 
         # The way Windows writes the new list, to compare like with like.
         descriptor, _ = api().descriptor(f"D:{''.join(edit_entries(entries, wanted))}")
         try:
-            changed = split_entries(_text_of(descriptor, 4))[1]
+            changed = split_entries(api().descriptor_text(descriptor, 4))[1]
         finally:
             api().k.LocalFree(descriptor)
         if changed == entries and not relabel:
