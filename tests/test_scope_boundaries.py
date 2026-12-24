@@ -42,8 +42,24 @@ def test_unknown_workflow_finding_suggests_profile_registration():
     assert "Register a workflow profile" in finding.suggestion
 
 
-def test_readme_declares_bounded_public_scope():
+def test_readme_declares_its_limits_in_one_section():
     text = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "bounded public demo scope" in text.lower()
-    assert "closed-world" in text.lower()
-    assert "workflow registry" in text.lower()
+    assert text.count("\n## Limits\n") == 1
+    before, limits = text.split("\n## Limits\n")
+    limits = limits.split("\n## ", 1)[0]
+    for phrase in (
+        "v1.0 RC candidate",
+        "pre-v1",
+        "not a v1.0 final",
+        "not a production runtime",
+        "closed-world",
+        "workflow registry",
+        "does not verify arbitrary AI-generated code",
+        "no outside reviewer",
+        "docs/v1_known_limitations.md",
+        "docs/shell_gate.md#what-it-cannot-stop",
+        "docs/mcp_proxy.md#limits",
+    ):
+        assert phrase in limits, phrase
+    # The section is near the end, so the top of the page has to lead to it.
+    assert "(#limits)" in before.split("\n## ", 1)[0]
