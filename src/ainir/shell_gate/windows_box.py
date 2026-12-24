@@ -359,54 +359,6 @@ def close_moved(path: str, workspace: str) -> None:  # pragma: no cover - Window
         _hand_down(path, found, pairs, False, set())
 
 
-def _hand_down(top: str, pairs: Mapping[bool, tuple[list[str], list[str]]], label: bool | None, seen: set[str]) -> set[str]:  # pragma: no cover - Windows only
-    """Every folder is changed before it is listed, so a file made meanwhile
-    either is in the listing or already has the entries.  Returns the names in
-    ``top``."""
-
-    names: set[str] = set()
-    waiting = [(top, True)]
-    while waiting:
-        parent, listed = waiting.pop()
-        try:
-            with os.scandir(parent) as found:
-                items = list(found)
-        except OSError:
-            continue  # closed to us, or gone
-        for item in items:
-            if parent == top:
-                names.add(item.name)
-                if item.name in seen:
-                    continue
-            with contextlib.suppress(OSError):  # not ours to change, or gone
-                about = item.stat(follow_symlinks=False)
-                folder = bool(about.st_file_attributes & 0x10)  # type: ignore[attr-defined]
-                inside = _take(item.path, folder, *pairs[folder], label, listed)
-                # A link stands for another place, which has its own list.
-                if folder and not about.st_reparse_tag & 0x20000000 and (inside or label is not None):  # type: ignore[attr-defined]
-                    waiting.append((item.path, inside))
-    return names
-
-
-def _take(path: str, folder: bool, old: Sequence[str], new: Sequence[str], label: bool | None, listed: bool) -> bool:  # pragma: no cover - Windows only
-    """Returns whether what is inside takes entries from above, too."""
-
-    with _Guarded(path, label=label is not None) as file:
-        text, mark = file.read()
-        flags, entries = split_entries(text)
-        inside = listed and not flags.startswith("P") and not flags.endswith(_NO_LIST)
-        changed = inherit(entries, old, new) if inside else entries
-        given = _MARK.replace("OICI", "OICIID" if folder else "ID")
-        relabel = None
-        if label and "(ML;" not in mark:
-            relabel = given
-        elif label is False and given in mark:
-            relabel = ""
-        if changed != entries or relabel is not None:
-            file.write(flags, changed if changed != entries else None, relabel)
-    return inside
-
-
 # -- what setup leaves behind -----------------------------------------------------
 
 
