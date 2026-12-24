@@ -1,6 +1,6 @@
 # Changelog
 
-All notable public changes are recorded here. AiNIR remains a bounded release candidate, not a v1.0 final release or production runtime.
+All notable public changes are recorded here. The current release is a v1.0 release candidate; the README says [what it stops and where its limits are](README.md#limits).
 
 ## Unreleased
 
@@ -10,6 +10,10 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 - Shell gate on Windows: a skill named the way Git Bash does (`/c/work/...`) is recognized as that skill.
 - Shell gate on Windows: programs that only Git Bash adds to its path, such as `cat` and `cp` after Git's usual install, are recognized.
 - The box also refuses a junction at a protected settings path on Windows, or inside a skill folder, as it does a symbolic link.
+
+### Changed
+
+- The README, `START_HERE.md`, `SECURITY.md`, the example guides and the package description lead with what AiNIR stops and state its limits plainly, once each.
 
 ## 1.0.0rc5
 

@@ -23,7 +23,7 @@ The bundled function call is:
 }
 ```
 
-AiNIR does **not** call OpenAI, submit tool output, or execute `workspace.read_text`. The host supplies the already-observed tool definition, function-call item, host binding, and trusted host context; AiNIR normalizes and assesses that fixed input against the reviewed profile.
+Your host keeps the OpenAI connection and runs `workspace.read_text`. It supplies the already-observed tool definition, function-call item, host binding, and trusted host context; AiNIR normalizes and assesses that fixed input against the reviewed profile.
 
 Run from the repository root:
 
@@ -42,6 +42,6 @@ ainir openai function-tool assess \
   --json
 ```
 
-The purpose of this adapter is not to claim that an OpenAI function call is trustworthy because it came from the API. **The model-produced call remains a proposal; host-observed identity, authorization, resource scope, consent, and other reviewed bindings remain separate inputs.**
+Coming from the API does not make a function call trustworthy. **The model-produced call remains a proposal; host-observed identity, authorization, resource scope, consent, and other reviewed bindings remain separate inputs.**
 
 For the precise adapter boundary, see [`../../docs/openai_function_tool_host_adapter.md`](../../docs/openai_function_tool_host_adapter.md).
