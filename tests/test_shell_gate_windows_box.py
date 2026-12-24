@@ -37,6 +37,21 @@ def test_editing_an_access_list() -> None:
     assert windows_box.edit_entries(changed, {"S-1-5-21-8": []})[0].startswith("(A;")
 
 
+def test_handing_entries_down() -> None:
+    drive, theirs = "(D;OICIID;FA;;;BOX)", "(A;OICIID;FA;;;SY)"
+    top = ["(D;;0x40;;;BOX)", "(A;OICI;0x1301bf;;;BOX)", "(A;OICI;FA;;;OTHER)", drive, theirs]
+    given = windows_box.handed_down(top, ["BOX"], folder=True)
+    assert given == ["(A;OICIID;0x1301bf;;;BOX)"] and windows_box.handed_down(top, ["BOX"], folder=False) == ["(A;ID;0x1301bf;;;BOX)"]
+    # The nearest folder comes first, so a workspace is open on a hidden drive.
+    before = ["(A;;FA;;;OWN)", drive, theirs]
+    opened = windows_box.inherit(before, [], given)
+    assert opened == ["(A;;FA;;;OWN)", *given, drive, theirs]
+    assert windows_box.inherit(opened, [], given) == opened  # a second time changes nothing
+    closed = ["(D;OICIID;0xd0156;;;BOX)", *given]
+    assert windows_box.inherit(opened, given, closed) == ["(A;;FA;;;OWN)", *closed, drive, theirs]
+    assert windows_box.inherit(opened, given, []) == before
+
+
 def test_which_labels_let_the_box_write() -> None:
     assert is_low("S:(ML;OICI;NW;;;LW)") and is_low("S:AI(ML;OICIIOID;NW;;;S-1-16-0)")
     assert not is_low("") and not is_low("S:(ML;;NW;;;ME)") and not is_low("S:(ML;OICI;NW;;;S-1-16-7936)")

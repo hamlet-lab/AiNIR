@@ -83,7 +83,9 @@ def _extend(it: Any) -> None:  # pragma: no cover - Windows only
     a, k = it.a, it.k
     it.n = n = c.WinDLL("netapi32")
     it.crypt = crypt = c.WinDLL("crypt32", use_last_error=True)
-    declare(a.SetFileSecurityW, I, S, D, P)
+    declare(a.GetKernelObjectSecurity, I, H, D, P, D, PD)
+    declare(a.SetKernelObjectSecurity, I, H, D, P)
+    declare(k.CreateFileW, H, S, D, D, P, D, D, H)
     declare(a.LookupAccountNameW, I, S, S, P, PD, P, PD, PD)
     declare(a.CreateProcessWithLogonW, I, S, S, S, D, S, P, D, P, S, P, P)
     declare(a.LsaOpenPolicy, D, P, P, D, PP)
@@ -157,38 +159,163 @@ def _pairs(flags: str) -> list[str]:
 _MARK = f"(ML;OICI;NW;;;S-1-16-{INTEGRITY_LEVEL})"
 
 
-def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], *, label: bool | None = None, below: bool = True) -> bool:  # pragma: no cover - Windows only
-    """Give ``path`` exactly these own entries for these SIDs, and with
-    ``label`` the box's integrity level (``False`` takes it away).  ``below``
-    passes inheritable entries on to everything in the folder, which Windows
-    does once, file by file.  Returns whether anything had to change."""
+class _Guarded:  # pragma: no cover - Windows only
+    """The access list and integrity label of one file, folder or link: the
+    thing itself, not what a link leads to."""
 
-    it = api()
-    flags, entries = split_entries(api().security_text(path, 4))
-    changed = edit_entries(entries, wanted)
-    relabel = label is not None and label != (_MARK in api().security_text(path, 0x10))
-    if [item.lower() for item in changed] == [item.lower() for item in entries] and not relabel:
-        return False
-    if not below:
+    def __init__(self, path: str, *, label: bool) -> None:
+        self.path = path
+        name = path if path.startswith("\\\\") else "\\\\?\\" + path  # also for paths over 260 characters
+        # Read and change the list, and the label.  Shared with everybody; the link itself.
+        self._handle = api().k.CreateFileW(name, 0x60000 | (0x80000 if label else 0), 7, None, 3, 0x02200000, None)
+        if self._handle in (None, c.c_void_p(-1).value):
+            code = c.get_last_error()
+            raise WindowsBoxError(code, f"cannot change who may open {path} (error {code})")
+
+    def __enter__(self) -> "_Guarded":
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        api().k.CloseHandle(self._handle)
+
+    def read(self) -> tuple[str, str]:
+        size = c.c_uint32()
+        api().a.GetKernelObjectSecurity(self._handle, 0x14, None, 0, c.byref(size))
+        found = c.create_string_buffer(size.value)
+        check(api().a.GetKernelObjectSecurity(self._handle, 0x14, found, size, c.byref(size)), f"reading who may open {self.path}")
+        return _text_of(found, 4), _text_of(found, 0x10)
+
+    def write(self, flags: str, entries: Sequence[str] | None, label: str | None) -> None:
+        # AR asks Windows to keep the AI flag; without it the flag is lost.
         control = "".join(item for item in ("P", "AR", "AI") if item in flags or (item == "AR" and "AI" in flags))
-        descriptor, _ = it.descriptor(f"D:{control}{''.join(changed)}")
+        text = ("" if entries is None else f"D:{control}{''.join(entries)}") + ("" if label is None else f"S:{'ARAI' if label else ''}{label}")
+        what = (0 if entries is None else 4) | (0 if label is None else 0x10)
+        descriptor, _ = api().descriptor(text)
         try:
-            check(it.a.SetFileSecurityW(path, 4, descriptor), f"changing who may open {path}")
+            check(api().a.SetKernelObjectSecurity(self._handle, what, descriptor), f"changing who may open {self.path}")
         finally:
-            it.k.LocalFree(descriptor)
-        return True
-    descriptor, _ = it.descriptor(f"D:{flags.replace('AR', '')}{''.join(changed)}" + (f"S:{_MARK if label else ''}" if relabel else ""))
+            api().k.LocalFree(descriptor)
+
+
+def _text_of(descriptor: Any, what: int) -> str:  # pragma: no cover - Windows only
+    text = c.c_void_p()
+    check(api().a.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, what, c.byref(text), None), "reading an access list")
     try:
-        present, defaulted, dacl, sacl = c.c_int(), c.c_int(), c.c_void_p(), c.c_void_p()
-        check(it.a.GetSecurityDescriptorDacl(descriptor, c.byref(present), c.byref(dacl), c.byref(defaulted)), "GetSecurityDescriptorDacl")
-        if relabel:
-            check(it.a.GetSecurityDescriptorSacl(descriptor, c.byref(present), c.byref(sacl), c.byref(defaulted)), "GetSecurityDescriptorSacl")
-        status = it.a.SetNamedSecurityInfoW(path, 1, 0x14 if relabel else 4, None, None, dacl, sacl if relabel else None)
-        if status:
-            raise WindowsBoxError(status, f"cannot change who may open {path} (error {status})")
+        return c.wstring_at(text)
     finally:
-        it.k.LocalFree(descriptor)
+        api().k.LocalFree(text)
+
+
+_NO_LIST = "NO_ACCESS_CONTROL"  # Windows' text for "open to everybody, there is no list"
+
+
+def handed_down(entries: Sequence[str], sids: Iterable[str], *, folder: bool) -> list[str]:
+    """What a file or folder inside gets from the own entries of ``sids``."""
+
+    sids, found = set(sids), []
+    for item in entries:
+        fields = item[1:-1].split(";")
+        flags = _pairs(fields[1])
+        if "ID" not in flags and fields[5] in sids and ("CI" if folder else "OI") in flags:
+            found.append(f"({fields[0]};{'OICIID' if folder else 'ID'};{';'.join(fields[2:])})")
+    return found
+
+
+def inherit(entries: Sequence[str], old: Sequence[str], new: Sequence[str]) -> list[str]:
+    """``entries`` of a file after its folder hands down ``new`` in place of
+    ``old``.  Every other entry stays as it is, and what comes from the
+    nearest folder comes first, as Windows orders it."""
+
+    own = [item for item in entries if "ID" not in _pairs(item[1:-1].split(";")[1])]
+    inherited = [item for item in entries if item not in own]
+    if new and inherited[:len(new)] == list(new):
+        return list(entries)  # made since, or by a run that was cut off
+    for item in old:
+        if item in inherited:
+            inherited.remove(item)
+    return [*own, *new, *inherited]
+
+
+def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], *, label: bool | None = None) -> bool:  # pragma: no cover - Windows only
+    """Give ``path`` exactly these own entries for these SIDs, and with
+    ``label`` the box's integrity level (``False`` takes it away), and hand
+    them down to everything inside.  Returns whether anything had to change.
+
+    Windows has a call that hands entries down, and icacls uses it.  It works
+    out the whole list of every file anew, and on some versions of Windows that
+    turns inherited entries into the file's own, which then outlive a change to
+    the folder.  This touches only the entries in ``wanted``."""
+
+    with _Guarded(path, label=label is not None) as top:
+        text, mark = top.read()
+        flags, entries = split_entries(text)
+        if flags.endswith(_NO_LIST):
+            raise WindowsBoxError(f"{path} has no access list, so everybody may change it")
+        relabel = label is not None and label != (_MARK in mark)
+        # The way Windows writes the new list, to compare like with like.
+        descriptor, _ = api().descriptor(f"D:{''.join(edit_entries(entries, wanted))}")
+        try:
+            changed = split_entries(_text_of(descriptor, 4))[1]
+        finally:
+            api().k.LocalFree(descriptor)
+        if changed == entries and not relabel:
+            return False
+        pairs = {folder: (handed_down(entries, wanted, folder=folder), handed_down(changed, wanted, folder=folder)) for folder in (False, True)}
+        below = os.path.isdir(path) and (relabel or any(old != new for old, new in pairs.values()))
+        # The folder itself comes last: a run that is cut off starts again.
+        seen = _hand_down(path, pairs, label if relabel else None, set()) if below else set()
+        top.write(flags, changed, (_MARK if label else "") if relabel else None)
+        if below:
+            _hand_down(path, pairs, label if relabel else None, seen)  # what was made in it meanwhile
     return True
+
+
+def _hand_down(top: str, pairs: Mapping[bool, tuple[list[str], list[str]]], label: bool | None, seen: set[str]) -> set[str]:  # pragma: no cover - Windows only
+    """Every folder is changed before it is listed, so a file made meanwhile
+    either is in the listing or already has the entries.  Returns the names in
+    ``top``."""
+
+    names: set[str] = set()
+    waiting = [(top, True)]
+    while waiting:
+        parent, listed = waiting.pop()
+        try:
+            with os.scandir(parent) as found:
+                items = list(found)
+        except OSError:
+            continue  # closed to us, or gone
+        for item in items:
+            if parent == top:
+                names.add(item.name)
+                if item.name in seen:
+                    continue
+            with contextlib.suppress(OSError):  # not ours to change, or gone
+                about = item.stat(follow_symlinks=False)
+                folder = bool(about.st_file_attributes & 0x10)  # type: ignore[attr-defined]
+                inside = _take(item.path, folder, *pairs[folder], label, listed)
+                # A link stands for another place, which has its own list.
+                if folder and not about.st_reparse_tag & 0x20000000 and (inside or label is not None):  # type: ignore[attr-defined]
+                    waiting.append((item.path, inside))
+    return names
+
+
+def _take(path: str, folder: bool, old: Sequence[str], new: Sequence[str], label: bool | None, listed: bool) -> bool:  # pragma: no cover - Windows only
+    """Returns whether what is inside takes entries from above, too."""
+
+    with _Guarded(path, label=label is not None) as file:
+        text, mark = file.read()
+        flags, entries = split_entries(text)
+        inside = listed and not flags.startswith("P") and not flags.endswith(_NO_LIST)
+        changed = inherit(entries, old, new) if inside else entries
+        given = _MARK.replace("OICI", "OICIID" if folder else "ID")
+        relabel = None
+        if label and "(ML;" not in mark:
+            relabel = given
+        elif label is False and given in mark:
+            relabel = ""
+        if changed != entries or relabel is not None:
+            file.write(flags, changed if changed != entries else None, relabel)
+    return inside
 
 
 # -- what setup leaves behind -----------------------------------------------------
@@ -285,10 +412,8 @@ def close_again(opened: Opened, group_sid: str) -> list[str]:  # pragma: no cove
     for seed, path in opened.read():
         ours = {*given_to(seed, path), *([group_sid] if group_sid else [])}
         try:
-            _, entries = split_entries(api().security_text(path, 4))
-            own = [item[1:-1].split(";") for item in entries]
-            own = [item for item in own if item[5] in ours and "ID" not in _pairs(item[1])]
-            set_access(path, {sid: [] for sid in ours}, label=False, below=any("I" in item[1] for item in own) or _MARK in api().security_text(path, 0x10))
+            # Changing a label takes a right that not every owner has, so ask only where there is one.
+            set_access(path, {sid: [] for sid in ours}, label=False if _MARK in api().security_text(path, 0x10) else None)
         except OSError as exc:
             if os.path.lexists(path):
                 left.append(f"{path}: {exc}")
@@ -345,10 +470,10 @@ class Access:  # pragma: no cover - Windows only
         self.identities.append(writer if write else reader)
         self._way_to(path)
 
-    def _set(self, path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], *, label: bool | None = None, below: bool = True) -> None:
+    def _set(self, path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], *, label: bool | None = None) -> None:
         if self.own is None or not _inside(path, self.own):
             self.opened.add(self.state["seed"], path)
-        set_access(path, wanted, label=label, below=below)
+        set_access(path, wanted, label=label)
 
     def tools(self, path: str) -> None:
         """A folder every box may read."""
@@ -368,7 +493,7 @@ class Access:  # pragma: no cover - Windows only
             with contextlib.suppress(OSError):  # not ours to change: then Windows shows it, or it stays closed
                 if not self._has_own(parent):
                     entry = [("A", "", PASS)]
-                    self._set(parent, {self.common: entry, **({} if self._allowed(parent) else {self.group: entry})}, below=False)
+                    self._set(parent, {self.common: entry, **({} if self._allowed(parent) else {self.group: entry})})
             parent = os.path.dirname(parent)
 
     def _has_own(self, path: str) -> bool:
@@ -383,7 +508,7 @@ class Access:  # pragma: no cover - Windows only
     def pin(self, path: str) -> None:
         """The box may change what is in this folder, not move the folder."""
 
-        self._set(path, {self.group: [("D", "", TAKE_AWAY), *self._allowed(path)]}, below=False)
+        self._set(path, {self.group: [("D", "", TAKE_AWAY), *self._allowed(path)]})
 
     def _allowed(self, path: str) -> list[tuple[str, str, int]]:
         """Keep what the group was given here itself, for example because the
@@ -810,7 +935,7 @@ def apply_request(path: Path, say: Any = print) -> None:  # pragma: no cover - W
             with contextlib.suppress(OSError):
                 access.tools(os.path.realpath(folder))
     for root, system in fixed_drives():
-        if system not in ("NTFS", "ReFS"):
+        if system not in _WITH_LISTS:
             say(f"{root} is {system}, which has no access lists: the box can read what is there")
             continue
         say(f"hiding {root} from the box (Windows does this file by file, so it can take minutes)")
@@ -890,6 +1015,9 @@ def _refuse_logons(name: str) -> None:  # pragma: no cover - Windows only
         it.a.LsaClose(policy)
 
 
+_WITH_LISTS = ("NTFS", "ReFS")
+
+
 def fixed_drives() -> list[tuple[str, str]]:  # pragma: no cover - Windows only
     it, found = api(), []
     for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
@@ -908,13 +1036,7 @@ def hide_drive(root: str, group_sid: str) -> None:  # pragma: no cover - Windows
     have lists of their own and do not inherit this, and a workspace's own
     entries come before inherited ones."""
 
-    icacls = os.path.join(os.environ["SystemRoot"], "System32", "icacls.exe")
-    _, entries = split_entries(api().security_text(root, 4))
-    if any(item.startswith("(D;") and item.endswith(f";{group_sid})") for item in entries):
-        return
-    done = subprocess.run([icacls, root, "/deny", f"*{group_sid}:(OI)(CI)(IO)(F)", "/C", "/Q"], capture_output=True, text=True)
-    if done.returncode not in (0, 5):  # 5: some single files refused
-        raise WindowsBoxError(f"cannot hide {root}: {(done.stderr or done.stdout).strip()[-300:]}")
+    set_access(root, {group_sid: [("D", "OICIIO", FULL)]})
 
 
 def close_folders(root: str, group_sid: str, *, undo: bool = False) -> Iterator[str]:  # pragma: no cover - Windows only
@@ -947,10 +1069,11 @@ def remove(user_sid: str, opened: Path, say: Any = print) -> None:  # pragma: no
     it, names = api(), names_for(user_sid)
     offline, group = account_sid(names["offline"]), account_sid(names["group"])
     if group:
-        icacls = os.path.join(os.environ["SystemRoot"], "System32", "icacls.exe")
-        for root, _ in fixed_drives():
+        for root, system in fixed_drives():
+            if system not in _WITH_LISTS:
+                continue
             say(f"showing {root} again")
-            subprocess.run([icacls, root, "/remove:d", f"*{group}", "/C", "/Q"], capture_output=True)
+            set_access(root, {group: []})
             for _folder in close_folders(root, group, undo=True):
                 pass
     say("taking back what the box was given in your workspaces and tools")
@@ -1082,5 +1205,5 @@ def unblock_network(sid: str) -> None:  # pragma: no cover - Windows only
 
 __all__ = [
     "Access", "Opened", "Process", "WindowsBoxError", "apply_request", "base_python", "close_again", "edit_entries", "everyone_but", "finish_request",
-    "forget", "given_to", "identity", "is_administrator", "load_state", "lock_file", "make_request", "names_for", "opened_path", "own_git", "remove", "run_as_administrator", "set_access", "split_entries", "start", "state_path",
+    "forget", "given_to", "handed_down", "identity", "inherit", "is_administrator", "load_state", "lock_file", "make_request", "names_for", "opened_path", "own_git", "remove", "run_as_administrator", "set_access", "split_entries", "start", "state_path",
 ]
