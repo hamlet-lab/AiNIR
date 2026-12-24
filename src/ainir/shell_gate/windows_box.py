@@ -254,13 +254,13 @@ def _order(entries: Sequence[str], new: Sequence[str], folder: bool) -> list[str
     """What Windows lets a new file or folder inherit from ``entries``, among
     which are the ones that become ``new``."""
 
-    def handed(item: str) -> bool:
-        return bool({"OI", "CI"} & set(_pairs(item[1:-1].split(";")[1])))
-
-    sids = {item[1:-1].split(";")[5] for item in new}
-    ours = [number for number, item in enumerate(entries) if handed(item) and item[1:-1].split(";")[5] in sids]
-    if not ours or not any(handed(item) and item[1:-1].split(";")[5] not in sids for item in entries[:ours[-1]]):
-        return list(new)
+    given = []
+    for item in entries:
+        kind, flags, rest = item[1:-1].split(";", 2)
+        if {"OI", "CI"} & set(_pairs(flags)):
+            given.append(f"({kind};{'OICIID' if folder else 'ID'};{rest})")
+    if given[:len(new)] == list(new):
+        return list(new)  # nothing comes before them
     it, found = api(), c.c_void_p()
     above, _ = it.descriptor(f"D:ARAI{''.join(entries)}")
     token = it.own_token(8)
