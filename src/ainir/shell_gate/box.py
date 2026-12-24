@@ -251,6 +251,11 @@ class Box:
                 os.makedirs(os.path.dirname(keep), exist_ok=True, mode=0o700)
                 shutil.move(path, keep)
                 moved.append(name)
+                if self.backend == "windows-account":  # pragma: no cover - Windows CI
+                    from . import windows_box
+
+                    with contextlib.suppress(OSError):  # it is out of the workspace either way
+                        windows_box.close_moved(keep, self.workspace)
         self.quarantined = moved
         return moved
 

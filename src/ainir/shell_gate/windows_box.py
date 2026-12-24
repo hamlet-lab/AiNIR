@@ -270,6 +270,22 @@ def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], 
     return True
 
 
+def close_moved(path: str, workspace: str) -> None:  # pragma: no cover - Windows only
+    """What is moved out of a workspace takes the workspace's entries along.
+    Take them back, or the next box could still change it."""
+
+    state = load_state()
+    if state is None:
+        return
+    ours = [str(state["group_sid"]), *given_to(state["seed"], workspace)]
+    _, entries = split_entries(api().security_text(workspace, 4))
+    pairs: dict[bool, tuple[list[str], list[str]]] = {folder: (handed_down(entries, ours, folder=folder), []) for folder in (False, True)}
+    about = os.lstat(path)
+    folder = bool(about.st_file_attributes & 0x10)  # type: ignore[attr-defined]
+    if _take(path, folder, *pairs[folder], False, True) and folder and not about.st_reparse_tag & 0x20000000:  # type: ignore[attr-defined]
+        _hand_down(path, pairs, False, set())
+
+
 def _hand_down(top: str, pairs: Mapping[bool, tuple[list[str], list[str]]], label: bool | None, seen: set[str]) -> set[str]:  # pragma: no cover - Windows only
     """Every folder is changed before it is listed, so a file made meanwhile
     either is in the listing or already has the entries.  Returns the names in
@@ -1204,6 +1220,6 @@ def unblock_network(sid: str) -> None:  # pragma: no cover - Windows only
 
 
 __all__ = [
-    "Access", "Opened", "Process", "WindowsBoxError", "apply_request", "base_python", "close_again", "edit_entries", "everyone_but", "finish_request",
+    "Access", "Opened", "Process", "WindowsBoxError", "apply_request", "base_python", "close_again", "close_moved", "edit_entries", "everyone_but", "finish_request",
     "forget", "given_to", "handed_down", "identity", "inherit", "is_administrator", "load_state", "lock_file", "make_request", "names_for", "opened_path", "own_git", "remove", "run_as_administrator", "set_access", "split_entries", "start", "state_path",
 ]
