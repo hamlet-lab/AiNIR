@@ -46,6 +46,15 @@ def add_parser(sub: Any) -> None:
     check.add_argument("--powershell", action="store_true")
     check.add_argument("--json", action="store_true")
 
+    setup = commands.add_parser("box-setup", help="Windows: make the box, once (asks for an administrator)")
+    action = setup.add_mutually_exclusive_group()
+    action.add_argument("--remove", action="store_true", help="undo it")
+    action.add_argument("--request", action="store_true", help="only write the request, for an administrator to apply")
+    action.add_argument("--apply", metavar="FILE", default=None, help="the administrator's part of a request")
+    action.add_argument("--finish", metavar="FILE", default=None, help="take over a request that an administrator applied")
+    action.add_argument("--remove-for", metavar="SID", default=None, help=argparse.SUPPRESS)
+    setup.add_argument("--opened", metavar="FILE", default=None, help=argparse.SUPPRESS)
+
     doctor = commands.add_parser("doctor", help="check the configuration, the box and the agent's settings")
     paths(doctor)
 
@@ -102,7 +111,7 @@ def run_shell(args: argparse.Namespace) -> int:
         return main(str(config), str(trust), args.agent)
     try:
         return {
-            "init": _init, "run": _run, "check": _check, "doctor": _doctor, "review": _review, "receipts": _receipts,
+            "init": _init, "run": _run, "check": _check, "doctor": _doctor, "review": _review, "receipts": _receipts, "box-setup": _box_setup,
         }[args.shell_command](args)
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"ainir shell {args.shell_command}: {exc}", file=sys.stderr)
@@ -184,6 +193,69 @@ def _check(args: argparse.Namespace) -> int:
     return {"passed": 0, "isolated": 0, "refused": 2}[result["assessment"]["verdict"]]
 
 
+def _box_setup(args: argparse.Namespace) -> int:
+    if os.name != "nt":
+        raise ValueError("only the Windows box needs setting up; here the gate uses bubblewrap or sandbox-exec")
+    return _windows_setup(args)  # pragma: no cover - Windows CI
+
+
+def _windows_setup(args: argparse.Namespace) -> int:  # pragma: no cover - Windows CI
+    from . import windows_box as box
+    from ..winacl import current_user_sid
+    from .box import toolchain_folders
+
+    own = ["-I", "-m", "ainir", "shell", "box-setup"]
+    if args.apply:
+        box.apply_request(Path(args.apply))
+        return 0
+    if args.remove_for:
+        box.remove(args.remove_for, Path(args.opened))
+        return 0
+    if args.remove:
+        print("AiNIR will remove its two accounts, their network filter and every access entry it made for them.")
+        code = _as_administrator(box, [*own, "--remove-for", current_user_sid(), "--opened", str(box.opened_path())])
+        if code == 0:
+            for line in box.forget():
+                print(f"could not take back an entry on {line}")
+            print("removed; commands that need the box are refused again")
+        return code
+    if args.finish:
+        request = Path(args.finish)
+    else:
+        home = os.path.realpath(str(Path.home()))
+        request = box.make_request([*toolchain_folders(os.environ, home, home), os.path.dirname(box.base_python())])
+        print("The box is a Windows account of its own that cannot open your files or connect to anything.")
+        print("Making it needs an administrator once: two local accounts, a network filter that names one of them,")
+        print("and an entry on each fixed drive that hides it from them. 'ainir shell box-setup --remove' undoes it.")
+        if args.request:
+            print(f"\nAn administrator runs:  ainir shell box-setup --apply \"{request}\"")
+            print(f"Then you run:           ainir shell box-setup --finish \"{request}\"")
+            return 0
+        if _as_administrator(box, [*own, "--apply", str(request)]):
+            request.unlink(missing_ok=True)
+            raise ValueError("the administrator's part failed; nothing changed for the gate")
+    box.finish_request(request)
+    return _try_box(args)
+
+
+def _as_administrator(box: Any, arguments: list[str]) -> int:  # pragma: no cover - Windows CI
+    import subprocess
+
+    if box.is_administrator():
+        return subprocess.run([sys.executable, *arguments]).returncode
+    return box.run_as_administrator(arguments)
+
+
+def _try_box(args: argparse.Namespace) -> int:  # pragma: no cover - Windows CI
+    from .box import probe
+    from .policy import default_gate_dir
+
+    print("trying it (the first time, Windows prepares the account)")
+    result = probe(default_gate_dir())
+    print(f"box: {result['backend']}, and it holds" if result["backend"] else f"box: none: {result['reason']}")
+    return 0 if result["backend"] else 1
+
+
 def _doctor(args: argparse.Namespace) -> int:
     from .box import probe
 
@@ -194,6 +266,8 @@ def _doctor(args: argparse.Namespace) -> int:
     box = probe(gate.config.gate_dir)
     if box["backend"]:
         print(f"box:           {box['backend']} (tried: no home folder, no network, no secrets from the environment, settings read-only)")
+        if box["backend"] == "windows-account":
+            print("               Windows still looks up names for the box, and a name can carry data out. WSL2 has no such gap.")
     else:
         print(f"box:           none: {box['reason']}")
         print("               Commands the gate cannot prove are refused until there is one; see docs/shell_gate.md.")
@@ -258,6 +332,8 @@ def _review(args: argparse.Namespace) -> int:
     _show_review(request, describe_tree(request["root"]))
     access = "read" if args.workspace == "read" else "read and change"
     print(f"\nIf you approve, exactly these files may run in the box, where they can {access} the workspace and reach no network and no home folder.")
+    if os.name == "nt":
+        print("On Windows they could still send small pieces of what they read out through name lookups.")
     if input("Have you read the files, and do you approve them? [y/N] ").strip().lower() != "y":
         print("not approved")
         return 1

@@ -207,6 +207,9 @@ class LiveFacts(_Facts):
         # Resolve links in the directory part even when the last part does not exist yet.
         real = os.path.realpath(joined)
         zone = self._zone(real)
+        if os.name == "nt" and value.startswith("/"):  # pragma: no cover - Windows CI
+            # Git Bash reads /c/x as drive C, Windows as a folder named c.
+            zone = "other"
         kind = "dir" if os.path.isdir(real) else "file" if os.path.isfile(real) else "special" if os.path.exists(real) else "missing"
         skill = self._skill_root(real if kind == "dir" else os.path.dirname(real))
         return {
@@ -237,6 +240,8 @@ class LiveFacts(_Facts):
             if set(piece) & set("*?["):
                 rooted = piece if os.path.isabs(piece) else os.path.join(globbing.escape(cwd), piece)
                 names = list(itertools.islice(globbing.iglob(rooted), 50))
+            if os.name == "nt":
+                names += [drive for name in names if (drive := _git_bash_path(name))]
             for name in names:
                 expanded = self.home + name[1:] if name.startswith(("~/", "~\\")) else name
                 full = os.path.normpath(os.path.join(cwd, expanded))
@@ -246,7 +251,7 @@ class LiveFacts(_Facts):
                 root = self._skill_root(real if os.path.isdir(real) else os.path.dirname(real))
                 if root:
                     skills.add(root)
-                elif hidden is None and piece.startswith(("/", "~/")) and len(piece) > 2 and os.path.exists(real) and real not in self.temp:
+                elif hidden is None and (piece.startswith(("/", "~/")) or os.path.isabs(piece)) and len(piece) > 2 and os.path.exists(real) and real not in self.temp:
                     if (os.path.isdir(real) or os.path.isfile(real)) and self._zone(real) in ("home", "other", "gate", "temp"):
                         hidden = piece[:200]
         return {"skills": sorted(skills), "hidden": hidden}
@@ -377,6 +382,13 @@ class LiveFacts(_Facts):
 
     def _look_busy(self) -> bool:
         return bool(self._box_busy()) if self._box_busy is not None else False
+
+
+def _git_bash_path(name: str) -> str | None:
+    """``/c/work/x`` is ``C:\\work\\x`` in Git Bash."""
+
+    match = re.match(r"^/([A-Za-z])(/.*)?$", name, re.S)
+    return f"{match.group(1)}:{match.group(2) or '/'}".replace("/", "\\") if match else None
 
 
 def is_gate_command(text: str) -> bool:

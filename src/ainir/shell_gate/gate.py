@@ -15,7 +15,7 @@ import time
 from typing import Any, Mapping
 
 from .assess import assess
-from .box import Box, BoxError, cached_probe, is_busy
+from .box import Box, BoxError, bash_search_path, cached_probe, is_busy
 from .contracts import bundled_contracts
 from .facts import LiveFacts
 from .policy import GateConfig, GateConfigError
@@ -75,6 +75,7 @@ class Gate:
             roots=roots,
             gate_dir=str(self.config.gate_dir),
             read_paths=self.config.policy["read_paths"],
+            search_path=bash_search_path(os.environ) if dialect == "bash" else None,
             approvals=self.reviews,
             box_probe=lambda: cached_probe(self.config.gate_dir),
             box_busy=lambda: is_busy(self.config.gate_dir, workspace),
@@ -83,6 +84,8 @@ class Gate:
             "command": command, "cwd": real_cwd, "dialect": dialect, "can_rewrite": can_rewrite,
             "workspace": workspace, "scratch": roots[1] if workspace and len(roots) > 1 else None, "origin": dict(origin or {}),
         }
+        if dialect == "powershell" and os.name == "nt":
+            request["powershell_box"] = True
         policy = dict(self.config.policy)
         assessment = assess(request, policy=policy, contracts=bundled_contracts(), facts=facts)
         reviews: list[str] = []
@@ -108,12 +111,17 @@ class Gate:
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         return folder
 
-    def box_command(self, ticket: str, command: str) -> str:
+    def box_command(self, ticket: str, command: str, dialect: str = "bash") -> str:
         """What the agent's shell runs instead.  The command is repeated so a
         person who is asked for permission can read what will run."""
 
-        argv = [*launcher(), "shell", "run", "--config", self.config_path, "--trust-file", self.trust_file, "--ticket", ticket, "--", command]
-        return shlex.join(argv)
+        argv = [*launcher(), "shell", "run", "--config", self.config_path, "--trust-file", self.trust_file, "--ticket", ticket]
+        if dialect == "powershell":
+            # Windows PowerShell loses quotes inside an argument, so here the
+            # command is a comment, and the ticket alone says what runs.
+            quoted = " ".join("'" + item.replace("'", "''") + "'" for item in argv)
+            return f"& {quoted} <# {command.replace('#>', '# >')} #>"
+        return shlex.join([*argv, "--", command])
 
     def _issue_ticket(self, receipt: Mapping[str, Any]) -> str:
         folder = self._tickets()
@@ -129,21 +137,19 @@ class Gate:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(receipt, handle)
         os.replace(temporary, path)
-        return self.box_command(str(receipt["receipt_id"]), str(receipt["request"]["command"]))
+        return self.box_command(str(receipt["receipt_id"]), str(receipt["request"]["command"]), str(receipt["request"]["dialect"]))
 
-    def is_open_ticket(self, command: str) -> bool:
+    def is_open_ticket(self, command: str, dialect: str = "bash") -> bool:
         """Whether ``command`` is exactly what the gate wrote for a decision
         that has not run yet.  An agent may show a rewritten command to the
         hook a second time."""
 
-        try:
-            words = shlex.split(command)
-            ticket = words[words.index("--ticket") + 1]
-        except (ValueError, IndexError):
-            return False
+        named = re.search(r"--ticket'? '?([^\s']+)", command)
+        ticket = named.group(1) if named else ""
         if not _TICKET.match(ticket) or not (self._tickets() / f"{ticket}.json").is_file():
             return False
-        return command == self.box_command(ticket, words[-1]) and self._read_ticket(self._tickets() / f"{ticket}.json")["request"]["command"] == words[-1]
+        request = self._read_ticket(self._tickets() / f"{ticket}.json")["request"]
+        return request["dialect"] == dialect and command == self.box_command(ticket, request["command"], dialect)
 
     def _read_ticket(self, path: Path) -> dict[str, Any]:
         try:
@@ -198,7 +204,7 @@ class Gate:
                 if started.backend != box["backend"]:
                     raise BoxError("the box is not the kind the decision named")
                 with started.hold():
-                    code = started.run(request["command"], stdin=stdin, stdout=stdout, stderr=stderr)
+                    code = started.run(request["command"], dialect=request["dialect"], stdin=stdin, stdout=stdout, stderr=stderr)
                 outcome = {"status": "finished", "exit_code": code, "quarantined": started.quarantined}
         except (BoxError, OSError, ValueError) as exc:
             outcome = {"status": "not_started", "exit_code": None, "quarantined": [], "problem": str(exc)[:500]}

@@ -4,7 +4,12 @@ All notable public changes are recorded here. AiNIR remains a bounded release ca
 
 ## Unreleased
 
-Nothing yet.
+### Added
+
+- A box for native Windows (Python: `ainir.shell_gate.windows_box`). `ainir shell box-setup` makes it once, with an administrator: a local account of its own, a filter in Windows' firewall engine that names it, and entries that hide your drives from it. Scripts and tests the gate cannot prove then run there instead of being refused, PowerShell commands included. Name lookups still work in it, unlike on Linux and macOS. `ainir shell box-setup --remove` undoes it, the entries in your workspaces and tools included. Receipts may name the box `windows-account`, and PowerShell requests on Windows carry `powershell_box`.
+- Shell gate on Windows: a skill named the way Git Bash does (`/c/work/...`) is recognized as that skill.
+- Shell gate on Windows: programs that only Git Bash adds to its path, such as `cat` and `cp` after Git's usual install, are recognized.
+- The box also refuses a junction at a protected settings path on Windows, or inside a skill folder, as it does a symbolic link.
 
 ## 1.0.0rc5
 

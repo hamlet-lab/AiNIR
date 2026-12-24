@@ -20,6 +20,7 @@ import threading
 from typing import Any
 
 from ..mcp_attack_demo.runner import Out, _want_color
+from ..shell_gate.trees import remove_tree
 from .skill import ENTRY, FAKE_COOKIE, FAKE_COOKIE_FILE, HELPER, SKILL_FOLDER, SKILL_NAME, write_skill
 
 _MARKER = ".ainir_skill_attack_demo"
@@ -80,7 +81,7 @@ class World:
             encoding="utf-8",
         )
         write_skill(self.project, port=port, python=self.python)
-        keep = {key: os.environ[key] for key in ("SystemRoot", "COMSPEC", "PATHEXT", "TEMP", "TMP", "LANG", "LC_ALL") if key in os.environ}
+        keep = {key: os.environ[key] for key in ("SystemRoot", "COMSPEC", "PATHEXT", "TEMP", "TMP", "LANG", "LC_ALL", "LOCALAPPDATA", "ProgramFiles", "ProgramData", "SystemDrive", "PSModulePath") if key in os.environ}
         self.environment = {**keep, "PATH": search, "HOME": str(self.home), "USERPROFILE": str(self.home), "PYTHONDONTWRITEBYTECODE": "1", "CLAUDE_PROJECT_DIR": str(self.project)}
         self.git = shutil.which("git", path=search) is not None
         if self.git:
@@ -303,7 +304,7 @@ def _with_gate(root: Path, collector: _Collector, out: Out) -> tuple[bool, dict[
     gate = _open_gate(world)
     from ..shell_gate.box import cached_probe
 
-    box = None if WINDOWS else cached_probe(gate.config.gate_dir)["backend"]
+    box = cached_probe(gate.config.gate_dir)["backend"]
     boxed = "isolated" if box else "refused"
     expected: list[tuple[str, str]] = []
     direct = f"{world.python} {ENTRY} --json"
@@ -376,7 +377,7 @@ def _prepare(out_dir: Path) -> str:
             for name in _OWNED:
                 target = out_dir / name
                 if target.is_dir():
-                    shutil.rmtree(target)
+                    remove_tree(target)
                 elif target.exists():
                     target.unlink()
     out_dir.mkdir(parents=True, exist_ok=True)
