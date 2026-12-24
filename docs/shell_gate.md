@@ -103,7 +103,7 @@ Windows has no program like bubblewrap. What it enforces for every process is th
 
 - two local accounts with random passwords that only your Windows account can decrypt. They cannot sign in over the network, as a service or as a task, and do not show on the sign-in screen. One is for the box, the other only for network tasks you signed;
 - a filter in Windows' own firewall engine that blocks every connection and every open port of the first account. It names the account, not a program, and a process cannot give up its account;
-- an entry on each fixed drive that hides it from both accounts. AiNIR hands it down to every file that inherits from the drive's root, and changes no other entry there; on GitHub's well-filled Windows machines all of setup took 5 to 10 minutes. Setup also closes to them the few folders that Windows lets every program write to, and lists them, so that a run cannot leave something there for the next.
+- an entry on each fixed drive that hides it from both accounts. AiNIR hands it down to every file that inherits from the drive's root, and changes no other entry there; all of setup took under 2 minutes in a fresh Windows 11 sandbox and about 12 on GitHub's well-filled Windows machines. Setup also closes to them the few folders that Windows lets every program write to, and lists them, so that a run cannot leave something there for the next.
 
 If someone else is the administrator, `ainir shell box-setup --request` writes a request file and shows what they run and what you run afterwards.
 
