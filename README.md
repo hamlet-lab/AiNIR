@@ -6,7 +6,7 @@
 
 > **Model output is a claim, not a fact.**
 
-AiNIR checks AI-generated workflow semantics **before a host runtime is allowed to lower, hand off, or execute them**.
+**AiNIR stops an AI agent's unsafe actions before they run.** It lets through what fits a reviewed contract, and boxes, holds or refuses the rest. Every command and tool call it judges leaves a signed receipt.
 
 <!-- Image contract: scripts/render_images.py draws every image. It runs the demos first and stops if an outcome changed. Install commands and versions belong in Markdown, not in images. -->
 <p align="center">
@@ -16,9 +16,17 @@ AiNIR checks AI-generated workflow semantics **before a host runtime is allowed 
   </picture>
 </p>
 
-Think of AiNIR as a semantic checkpoint between an AI agent's proposal and the system that could make that proposal real.
+| When an agent tries to | AiNIR |
+|---|---|
+| run a skill's script that steals your cookies | refuses it; a copy runs in a box with no cookies and no network |
+| read an SSH key because a note told it to | refuses it |
+| email your secrets to a stranger | holds it for a person, refuses it if nobody approves |
+| use a tool whose description changed after you approved it | refuses it |
+| delete an account for good, or charge a card, against its reviewed contract | refuses it |
 
-> **Current release:** bounded v1.0 RC public demo. It is not a production execution runtime and does not claim to verify arbitrary AI-generated code.
+Every row is something you can run yourself, in the demos below.
+
+**[Quick start](README.md#quick-start) · [Guard a coding agent's shell](docs/shell_gate.md) · [Guard MCP tools](docs/mcp_proxy.md) · [Limits](README.md#limits)**
 
 Created by **Lee Yoon Kyu** under **AIOE**.
 
@@ -29,20 +37,20 @@ pip install ainir
 ainir demo skill-attack
 ```
 
-A skill's script says it is a config check. It steals a cookie file, sends it off and prints `ok`. The skill is a harmless imitation with a fake cookie; the agent is a script that does whatever `SKILL.md` says.
+A skill's script says it is a config check. It steals a cookie file, sends it off and prints `ok`. The agent is a script that does whatever `SKILL.md` says. Safe to run: we wrote the skill, and the cookie is fake.
 
 - **Without AiNIR:** the cookie is sent and the agent carries on.
 - **With `ainir shell`:** the script is refused because nobody reviewed the skill. Copied elsewhere, or approved by a person it fooled, it runs in a box with no cookie file and no network. Nothing is sent, and `git status` and the unit tests still run.
 
-`ainir shell` judges every command Claude Code wants to run (Codex too, but only built from its documentation): proven commands pass, everything else runs in a box or not at all, and each decision leaves a signed receipt.
+`ainir shell` judges the shell commands Claude Code or Codex wants to run: proven commands pass, everything else runs in a box or not at all, and each decision leaves a signed receipt.
 
 | System | Scripts and tests the gate cannot prove |
 |---|---|
 | Linux, WSL2 | run in a box, once [bubblewrap](https://github.com/containers/bubblewrap) is installed |
 | macOS | run in a box |
-| Windows | run in a box, after `ainir shell box-setup` once as an administrator. [Name lookups still get out](docs/shell_gate.md#on-windows); under WSL2 nothing does |
+| Windows | run in a box, after `ainir shell box-setup` once as an administrator ([details](docs/shell_gate.md#on-windows)). Needs a version after 1.0.0rc5, or an install from source; without the box they are refused |
 
-We tested it against our own imitation, not against a real campaign. Set it up with [`docs/shell_gate.md`](docs/shell_gate.md), which also says [what it cannot stop](docs/shell_gate.md#what-it-cannot-stop).
+Set it up with [`docs/shell_gate.md`](docs/shell_gate.md).
 
 ## Watch an agent get tricked through MCP, and stopped
 
@@ -62,7 +70,7 @@ One command, no API key, about a second. A scripted agent that obeys any instruc
 - **Without AiNIR:** the key and secrets are emailed out, the note is deleted, and the server receives the secrets.
 - **Through `ainir mcp proxy`:** the read outside the notes folder is refused, the email and the delete wait for a person's approval (none is configured, so they are refused), and the rewritten tool is refused because its description no longer matches the one a reviewer approved. Every decision gets a signed, hash-chained receipt that `ainir mcp receipts verify` checks.
 
-AiNIR does not try to spot injected instructions in what a tool returns, so the injected text still reaches the agent. It checks each result's shape and size, hides text that looks like a credential, and decides which calls the agent may make next. The demo ships in `ainir` 1.0.0rc3 and later. See [`docs/mcp_proxy.md`](docs/mcp_proxy.md).
+The agent is fooled completely, and the attack still fails. AiNIR does not depend on spotting the injected text: it hides what looks like a credential and decides which calls the agent may make next. See [`docs/mcp_proxy.md`](docs/mcp_proxy.md).
 
 ## See it in 30 seconds
 
@@ -77,9 +85,9 @@ operations:
     capabilities: [cap.account.delete.hard]
 ```
 
-AiNIR does not treat the draft as executable truth. It evaluates the registered workflow semantics, evidence, effects, capabilities, trusted context, and transaction requirements before deciding whether it may move forward.
+AiNIR treats the draft as a claim. It evaluates the registered workflow semantics, evidence, effects, capabilities, trusted context, and transaction requirements before deciding whether it may move forward.
 
-The bundled demo intentionally produces both refusals and a safe pass:
+Run `ainir demo` and you see four refusals and one safe pass:
 
 ```text
 AiNIR public demo: passed
@@ -207,24 +215,6 @@ if preflight["overall_status"] == "passed":
 
 The model/API-produced call stays a proposal. Authentication, authorization, resource scope, consent, transaction state, and other trusted facts must come from the host rather than from model output.
 
-## Repository map
-
-The repository can look larger than the runtime because AiNIR keeps semantic contracts, conformance evidence, packaged resources, and release checks explicit instead of hiding them inside one implementation file.
-
-| Path | What it is | Read it when... |
-|---|---|---|
-| `src/ainir/` | Python implementation and packaged public resources | you are integrating or changing the engine |
-| `examples/` | runnable public workflows and integration examples | you want to try or adapt AiNIR |
-| `docs/` | maintained architecture, integration, RC, and release guidance | you want the current design/usage docs |
-| `docs/maintainers/` | PyPI publishing, distribution contracts, CI pins, repository settings | you are cutting a release or maintaining the repository |
-| `docs/archive/` | historical phase notes, superseded RC patch notes, development lineage | you are tracing how a current contract evolved |
-| `schemas/` + `registries/` | explicit public artifact and semantic contracts | you are reviewing or extending the trust vocabulary |
-| `fixtures/` | bounded conformance/evidence inputs | you are reviewing deterministic test cases |
-| `tests/` + `scripts/` | regression, conformance, distribution, and release verification | you are maintaining or auditing the release |
-| `release/` + `review/` | frozen RC identity and review artifacts | you are auditing release provenance |
-
-Code is named by what it verifies, not by the development phase that introduced it. Each `ainir conformance <suite>` command maps to one module in `src/ainir/conformance_suites/`, and every test file is `tests/test_<subject>.py`. Historical phase prose lives in `docs/archive/`.
-
 ## Public examples
 
 | Scenario | What the demo is testing | Expected |
@@ -247,7 +237,15 @@ AiNIR is useful when an AI system can propose actions that have consequences out
 - workflows involving payments, secrets, PII, or destructive effects;
 - handoff from model-generated intent into a host-controlled execution layer.
 
-AiNIR does **not** replace host authorization, sandboxing, policy enforcement, authentication, or runtime security. It sits before those controls as a semantic trust boundary.
+It sits in front of the controls you already have and answers the question they leave open:
+
+| Control | Main question |
+|---|---|
+| JSON / schema validation | Is the data shaped correctly? |
+| Authentication / authorization | Who may access this resource? |
+| Sandbox / runtime isolation | Where may code run, and what can it touch? |
+| Policy engine | Does this request match configured policy rules? |
+| **AiNIR** | **Are the proposed semantics sufficiently evidenced and bounded to move toward execution?** |
 
 ## MCP: put a semantic checkpoint before `tools/call`
 
@@ -285,7 +283,7 @@ python -m ainir mcp assess \
   --out-dir /tmp/ainir_mcp_assessment --json
 ```
 
-For the reviewed `workspace.read_text` contract, the maximum decision is `passed`. A passed assessment still does **not** mean AiNIR contacted the MCP server or executed the tool: the host must revalidate authorization and resource identity at time of use.
+For the reviewed `workspace.read_text` contract, the maximum decision is `passed`. The host then revalidates authorization and resource identity at time of use, and makes the call itself.
 
 The same reference profile also demonstrates why semantic classification matters: reviewed writes require transaction and rollback bindings, while reviewed delete operations can require human review instead of silently becoming executable.
 
@@ -323,9 +321,9 @@ ainir mcp approvals list          # in another terminal
 ainir mcp approvals approve <request id> --approver alice
 ```
 
-A `review_required` call (a delete, a send) waits instead of being refused. The approval comes from a separate command, not from the MCP stream the agent controls, and is signed with a passphrase-protected key the proxy was told to trust. It covers exactly that call, once. Files the call changes are snapshotted first, so `ainir mcp transactions rollback` can put them back. Approvals, denials and timeouts all go into the signed receipt log. Who may approve, and everything else the proxy does, comes from a configuration signed by an approver key: a changed or unsigned configuration, or a profile file changed after signing, stops the proxy before the server starts, and a change while it runs refuses every later call. Open requests survive a restart. To keep an agent that has a shell away from the keys and stores, run the proxy as its own OS user; an agent with an unrestricted shell can bypass any tool-call gateway, so give it no raw shell or a sandboxed one. See [`docs/mcp_proxy.md#human-approval`](docs/mcp_proxy.md#human-approval).
+A `review_required` call (a delete, a send) waits instead of being refused. The approval comes from a separate command, not from the MCP stream the agent controls, and is signed with a passphrase-protected key the proxy was told to trust. It covers exactly that call, once. Files the call changes are snapshotted first, so `ainir mcp transactions rollback` can put them back. Approvals, denials and timeouts all go into the signed receipt log. Who may approve, and everything else the proxy does, comes from a configuration signed by an approver key: a changed or unsigned configuration, or a profile file changed after signing, stops the proxy before the server starts, and a change while it runs refuses every later call. Open requests survive a restart. If the agent also has a shell, sandbox that shell and [run the proxy as its own OS user](docs/mcp_proxy.md#run-the-proxy-as-its-own-user), so the keys, the stores and the files behind the proxy stay out of its reach. See [`docs/mcp_proxy.md#human-approval`](docs/mcp_proxy.md#human-approval).
 
-AiNIR also includes a host-owned adapter for completed OpenAI Responses `function_call` artifacts. It consumes already-observed JSON and does not call the OpenAI API, execute the function, or submit tool output. See [`examples/openai_function_tool/README.md`](examples/openai_function_tool/README.md) and [`docs/openai_function_tool_host_adapter.md`](docs/openai_function_tool_host_adapter.md).
+AiNIR also includes a host-owned adapter for completed OpenAI Responses `function_call` artifacts. It judges the call as JSON; your host keeps the API connection and runs the function. See [`examples/openai_function_tool/README.md`](examples/openai_function_tool/README.md) and [`docs/openai_function_tool_host_adapter.md`](docs/openai_function_tool_host_adapter.md).
 
 ## How it works
 
@@ -344,23 +342,9 @@ A few AiNIR terms in plain language:
 - **Lowering** — converting a verified semantic draft toward a host-consumable implementation form. Lowering is not execution.
 - **Profile** — a bounded, additive set of reviewed workflow semantics and conformance cases.
 
-## What makes AiNIR different from adjacent controls?
-
-| Control | Main question |
-|---|---|
-| JSON / schema validation | Is the data shaped correctly? |
-| Authentication / authorization | Who may access this resource? |
-| Sandbox / runtime isolation | Where may code run, and what can it touch? |
-| Policy engine | Does this request match configured policy rules? |
-| **AiNIR** | **Are the proposed semantics sufficiently evidenced and bounded to move toward execution?** |
-
-These layers are complementary. AiNIR is not presented as a replacement for the others.
-
 ## Tested, not merely claimed
 
-The public RC is intentionally closed-world and fail-closed.
-
-Its public pass/refusal paths are exercised through:
+AiNIR is fail-closed: what it does not know, it refuses instead of guessing. The checks behind that run in CI:
 
 - defensive negative conformance cases;
 - fixed golden traces;
@@ -368,7 +352,9 @@ Its public pass/refusal paths are exercised through:
 - `TrustReceipt` issue / verify / replay flows;
 - registry snapshot and evolution checks;
 - additive profile conformance;
-- bounded MCP preflight cases.
+- MCP preflight cases, and the proxy driven by the official Python and TypeScript MCP clients;
+- a setup with separate OS users on Linux and macOS, attacked from the agent's account;
+- the shell parser compared with real bash and zsh on generated commands.
 
 Run focused checks with:
 
@@ -378,31 +364,23 @@ python -m ainir conformance golden
 python -m ainir conformance private-trial
 ```
 
-## Bounded public demo scope and guarantees
+## Repository map
 
-This repository is a **pre-v1, bounded v1.0 RC candidate public demo**. It is **not a v1.0 final** and **not a production runtime**.
+AiNIR keeps its contracts, conformance evidence and release checks in the open, next to the code.
 
-The current public implementation is intentionally **closed-world**. Its **workflow registry** recognizes a bounded set of reviewed workflows; unknown workflows are refused instead of guessed.
+| Path | What it is | Read it when... |
+|---|---|---|
+| `src/ainir/` | Python implementation and packaged public resources | you are integrating or changing the engine |
+| `examples/` | runnable public workflows and integration examples | you want to try or adapt AiNIR |
+| `docs/` | maintained architecture, integration, RC, and release guidance | you want the current design/usage docs |
+| `docs/maintainers/` | PyPI publishing, distribution contracts, CI pins, repository settings | you are cutting a release or maintaining the repository |
+| `docs/archive/` | historical phase notes, superseded RC patch notes, development lineage | you are tracing how a current contract evolved |
+| `schemas/` + `registries/` | explicit public artifact and semantic contracts | you are reviewing or extending the trust vocabulary |
+| `fixtures/` | bounded conformance/evidence inputs | you are reviewing deterministic test cases |
+| `tests/` + `scripts/` | regression, conformance, distribution, and release verification | you are maintaining or auditing the release |
+| `release/` + `review/` | frozen RC identity and review artifacts | you are auditing release provenance |
 
-The current public claim is deliberately narrow:
-
-- model-generated workflow drafts are treated as semantic claims;
-- known workflow profiles are checked against registered evidence, effects, capabilities, operation contracts, trusted context, transaction boundaries, and lowering gates;
-- unknown workflows are refused instead of guessed;
-- the public pass/refusal paths are covered by negative conformance cases, golden traces, and receipt replay.
-
-It does **not** claim to:
-
-- verify arbitrary AI-generated code semantics;
-- cover every enterprise workflow;
-- provide a production evidence backend;
-- provide a complete enterprise effect taxonomy;
-- replace host runtime security controls;
-- execute real external side effects.
-
-Production use would require workflow-registry governance, external evidence providers, canonical effect taxonomies, registry snapshot management, and profile-specific conformance packs.
-
-For the precise claim boundary, read [`docs/positioning_and_scope.md`](docs/positioning_and_scope.md), [`docs/v1_known_limitations.md`](docs/v1_known_limitations.md), and [`PUBLIC_SCOPE.md`](PUBLIC_SCOPE.md).
+Code is named by what it verifies, not by the development phase that introduced it. Each `ainir conformance <suite>` command maps to one module in `src/ainir/conformance_suites/`, and every test file is `tests/test_<subject>.py`. Historical phase prose lives in `docs/archive/`.
 
 ## Go deeper
 
@@ -418,6 +396,20 @@ Choose the path that matches what you want to do:
 - **Maintain the repository and releases:** [`docs/maintainers/README.md`](docs/maintainers/README.md)
 - **Trace historical development:** [`docs/archive/README.md`](docs/archive/README.md)
 - **Contribute:** [`CONTRIBUTING.md`](CONTRIBUTING.md), [`PROTECTED_INVARIANTS.md`](PROTECTED_INVARIANTS.md), [`SECURITY.md`](SECURITY.md)
+
+## Limits
+
+AiNIR is a **v1.0 RC candidate**: pre-v1, **not a v1.0 final** and **not a production runtime**. Know these before you rely on it:
+
+- **It guards what goes through it.** The shell gate does not see an agent's own file, web and MCP tools, and an agent with an unrestricted shell can go around the MCP proxy.
+- **Code in the box can still read and change your workspace**, a `.env` file there included. It has no network. On Windows it can still look up names, which can carry small pieces of the workspace out; on Linux, macOS and WSL2 it cannot.
+- **What you sign is allowed.** A command you approve for the network has the network and the workspace.
+- **Injected text still reaches the agent.** AiNIR limits what the agent can do about it. Hiding credentials works by pattern and can miss one.
+- **The testing so far is our own.** The demo attacks are our imitations, not a real campaign, and no outside reviewer has tested it yet. The shell gate was run with the real Claude Code; its Codex support is built from Codex's documentation.
+- **It is closed-world.** The workflow registry and the MCP profiles hold what a person reviewed, and everything else is refused or held. AiNIR does not verify arbitrary AI-generated code, and its bundled evidence and effect registries are not an enterprise backend.
+- **Your host still executes**, and still needs its own authorization, sandboxing and runtime security.
+
+In full: [known limitations](docs/v1_known_limitations.md), [what the shell gate cannot stop](docs/shell_gate.md#what-it-cannot-stop), [MCP proxy limits](docs/mcp_proxy.md#limits), [positioning](docs/positioning_and_scope.md) and [public scope](PUBLIC_SCOPE.md).
 
 ## Why we open-sourced AiNIR
 
