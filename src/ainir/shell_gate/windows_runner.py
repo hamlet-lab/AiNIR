@@ -144,16 +144,14 @@ class Api:  # pragma: no cover - Windows only
             raise OSError(code, f"cannot read or change who may open {path} (error {code})")
         return int(handle)
 
-    def guard_of(self, handle: int) -> tuple[str, str]:
-        """The access list and integrity label as text, as they are stored.
-        GetNamedSecurityInfo guesses which entries of older files are
-        inherited, and does not always guess right."""
+    def descriptor_of(self, handle: int) -> Any:
+        """Owner, group, access list and label, as they are stored."""
 
         size = _D()
-        self.a.GetKernelObjectSecurity(handle, 0x14, None, 0, c.byref(size))
+        self.a.GetKernelObjectSecurity(handle, 0x17, None, 0, c.byref(size))
         found = c.create_string_buffer(size.value)
-        check(self.a.GetKernelObjectSecurity(handle, 0x14, found, size, c.byref(size)), "reading an access list")
-        return self.descriptor_text(found, 4), self.descriptor_text(found, 0x10)
+        check(self.a.GetKernelObjectSecurity(handle, 0x17, found, size, c.byref(size)), "reading an access list")
+        return found
 
     def descriptor_text(self, descriptor: Any, what: int) -> str:
         text = _P()
@@ -168,7 +166,7 @@ class Api:  # pragma: no cover - Windows only
 
         handle = self.open_guarded(path, 0x20000)
         try:
-            return self.guard_of(handle)[0 if what == 4 else 1]
+            return self.descriptor_text(self.descriptor_of(handle), what)
         finally:
             self.k.CloseHandle(handle)
 

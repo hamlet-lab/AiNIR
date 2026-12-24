@@ -441,9 +441,10 @@ def test_undoing_leaves_every_access_list_as_it_was(world: GateWorld, tmp_path: 
     (folder / "deep" / "a.txt").write_text("x", encoding="utf-8")
     paths = [folder, folder / ".git", folder / ".git" / "config", folder / "deep", folder / "deep" / "a.txt", world.home]
 
-    def lists() -> list[tuple[list[str], str]]:
+    def lists() -> list[tuple[str, str]]:
         it = windows_box.api()
-        return [(windows_box.split_entries(it.security_text(str(path), 4))[1], it.security_text(str(path), 0x10).partition("(")[2]) for path in paths]
+        # Older files do not say which entries they inherited; that may be added.
+        return [(it.security_text(str(path), 4).partition("(")[2].replace("ID;", ";"), it.security_text(str(path), 0x10).partition("(")[2]) for path in paths]
 
     before = lists()
     state = windows_box.load_state()

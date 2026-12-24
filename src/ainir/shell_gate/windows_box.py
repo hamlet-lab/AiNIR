@@ -84,6 +84,8 @@ def _extend(it: Any) -> None:  # pragma: no cover - Windows only
     it.n = n = c.WinDLL("netapi32")
     it.crypt = crypt = c.WinDLL("crypt32", use_last_error=True)
     declare(a.SetKernelObjectSecurity, I, H, D, P)
+    declare(a.ConvertToAutoInheritPrivateObjectSecurity, I, P, P, PP, P, c.c_ubyte, P)
+    declare(a.DestroyPrivateObjectSecurity, I, PP)
     declare(a.LookupAccountNameW, I, S, S, P, PD, P, PD, PD)
     declare(a.CreateProcessWithLogonW, I, S, S, S, D, S, P, D, P, S, P, P)
     declare(a.LsaOpenPolicy, D, P, P, D, PP)
@@ -170,8 +172,11 @@ class _Guarded:  # pragma: no cover - Windows only
     def __exit__(self, *_: Any) -> None:
         api().k.CloseHandle(self._handle)
 
-    def read(self) -> tuple[str, str]:
-        return api().guard_of(self._handle)
+    def read(self) -> tuple[Any, str, list[str], str]:
+        """The descriptor itself; then the flags and entries of its list, and its label."""
+
+        found = api().descriptor_of(self._handle)
+        return found, *split_entries(api().descriptor_text(found, 4)), api().descriptor_text(found, 0x10)
 
     def write(self, flags: str, entries: Sequence[str] | None, label: str | None) -> None:
         # AR asks Windows to keep the AI flag; without it the flag is lost.
@@ -215,6 +220,27 @@ def inherit(entries: Sequence[str], old: Sequence[str], new: Sequence[str]) -> l
     return [*own, *new, *inherited]
 
 
+def _marked(above: Any, own: Any, folder: bool) -> list[str]:  # pragma: no cover - Windows only
+    """Most files on a Windows drive do not say which of their entries came
+    from the folder above.  Windows can tell by comparing the two."""
+
+    it, found = api(), c.c_void_p()
+    rights = (c.c_uint32 * 4)(0x120089, 0x120116, 0x1200A0, FULL)  # what read, write, execute and all mean for a file
+    check(it.a.ConvertToAutoInheritPrivateObjectSecurity(above, own, c.byref(found), None, folder, rights), "finding the inherited entries")
+    try:
+        return split_entries(it.descriptor_text(found, 4))[1]
+    finally:
+        it.a.DestroyPrivateObjectSecurity(c.byref(found))
+
+
+def _as_windows_writes(entries: Sequence[str]) -> list[str]:  # pragma: no cover - Windows only
+    descriptor, _ = api().descriptor(f"D:{''.join(entries)}")
+    try:
+        return split_entries(api().descriptor_text(descriptor, 4))[1]
+    finally:
+        api().k.LocalFree(descriptor)
+
+
 def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], *, label: bool | None = None) -> bool:  # pragma: no cover - Windows only
     """Give ``path`` exactly these own entries for these SIDs, and with
     ``label`` the box's integrity level (``False`` takes it away), and hand
@@ -222,31 +248,93 @@ def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], 
 
     Windows has a call that hands entries down, and icacls uses it.  It works
     out the whole list of every file anew, and on some versions of Windows that
-    turns inherited entries into the file's own, which then outlive a change to
-    the folder.  This touches only the entries in ``wanted``."""
+    left other people's inherited entries doubled as the file's own.  This
+    changes only the entries in ``wanted``."""
+
+    def plan() -> tuple[list[str], dict[bool, tuple[list[str], list[str]]]]:
+        after = _as_windows_writes(edit_entries(entries, wanted))
+        return after, {folder: (handed_down(entries, wanted, folder=folder), handed_down(after, wanted, folder=folder)) for folder in (False, True)}
 
     with _Guarded(path, label=label is not None) as top:
-        text, mark = top.read()
-        flags, entries = split_entries(text)
+        found, flags, entries, mark = top.read()
         if flags.endswith(_NO_LIST):
             raise WindowsBoxError(f"{path} has no access list, so everybody may change it")
         relabel = label is not None and label != (_MARK in mark)
-        # The way Windows writes the new list, to compare like with like.
-        descriptor, _ = api().descriptor(f"D:{''.join(edit_entries(entries, wanted))}")
-        try:
-            changed = split_entries(api().descriptor_text(descriptor, 4))[1]
-        finally:
-            api().k.LocalFree(descriptor)
+        changed, pairs = plan()
         if changed == entries and not relabel:
             return False
-        pairs = {folder: (handed_down(entries, wanted, folder=folder), handed_down(changed, wanted, folder=folder)) for folder in (False, True)}
         below = os.path.isdir(path) and (relabel or any(old != new for old, new in pairs.values()))
+        if below and "AI" not in flags:
+            above = os.path.dirname(path)
+            if above != path and not flags.startswith("P"):
+                with contextlib.suppress(OSError):  # then all entries count as the folder's own
+                    handle = api().open_guarded(above, 0x20000)
+                    try:
+                        entries = _marked(api().descriptor_of(handle), found, True)
+                    finally:
+                        api().k.CloseHandle(handle)
+            flags += "AI"  # from now on, Windows marks what new files inherit
+            changed, pairs = plan()
         # The folder itself comes last: a run that is cut off starts again.
-        seen = _hand_down(path, pairs, label if relabel else None, set()) if below else set()
+        seen = _hand_down(path, found, pairs, label if relabel else None, set()) if below else set()
         top.write(flags, changed, (_MARK if label else "") if relabel else None)
         if below:
-            _hand_down(path, pairs, label if relabel else None, seen)  # what was made in it meanwhile
+            _hand_down(path, found, pairs, label if relabel else None, seen)  # what was made in it meanwhile
     return True
+
+
+def _hand_down(top: str, above: Any, pairs: Mapping[bool, tuple[list[str], list[str]]], label: bool | None, seen: set[str]) -> set[str]:  # pragma: no cover - Windows only
+    """Every folder is changed before it is listed, so a file made meanwhile
+    either is in the listing or already has the entries.  ``above`` is the
+    descriptor that ``top`` had.  Returns the names in ``top``."""
+
+    names: set[str] = set()
+    waiting = [(top, above, True)]
+    while waiting:
+        parent, above, listed = waiting.pop()
+        try:
+            with os.scandir(parent) as found:
+                items = list(found)
+        except OSError:
+            continue  # closed to us, or gone
+        for item in items:
+            if parent == top:
+                names.add(item.name)
+                if item.name in seen:
+                    continue
+            with contextlib.suppress(OSError):  # not ours to change, or gone
+                about = item.stat(follow_symlinks=False)
+                folder = bool(about.st_file_attributes & 0x10)  # type: ignore[attr-defined]
+                own, inside = _take(item.path, folder, above, *pairs[folder], label, listed)
+                # A link stands for another place, which has its own list.
+                if folder and not about.st_reparse_tag & 0x20000000 and (inside or label is not None):  # type: ignore[attr-defined]
+                    waiting.append((item.path, own, inside))
+    return names
+
+
+def _take(path: str, folder: bool, above: Any, old: Sequence[str], new: Sequence[str], label: bool | None, listed: bool) -> tuple[Any, bool]:  # pragma: no cover - Windows only
+    """Returns the descriptor ``path`` had, and whether what is inside takes
+    entries from above, too."""
+
+    with _Guarded(path, label=label is not None) as file:
+        found, flags, entries, mark = file.read()
+        inside = listed and not flags.startswith("P") and not flags.endswith(_NO_LIST)
+        changed = None
+        if inside and old != new:
+            if "AI" not in flags:
+                flags, entries = flags + "AI", _marked(above, found, folder)
+            changed = inherit(entries, old, new)
+        given = _MARK.replace("OICI", "OICIID" if folder else "ID")
+        relabel = None
+        if label and "(ML;" not in mark:
+            relabel = given
+        elif label is False and given in mark:
+            relabel = ""
+        if changed == entries:
+            changed = None
+        if changed is not None or relabel is not None:
+            file.write(flags, changed, relabel)
+    return found, inside
 
 
 def close_moved(path: str, workspace: str) -> None:  # pragma: no cover - Windows only
@@ -261,8 +349,14 @@ def close_moved(path: str, workspace: str) -> None:  # pragma: no cover - Window
     pairs: dict[bool, tuple[list[str], list[str]]] = {folder: (handed_down(entries, ours, folder=folder), []) for folder in (False, True)}
     about = os.lstat(path)
     folder = bool(about.st_file_attributes & 0x10)  # type: ignore[attr-defined]
-    if _take(path, folder, *pairs[folder], False, True) and folder and not about.st_reparse_tag & 0x20000000:  # type: ignore[attr-defined]
-        _hand_down(path, pairs, False, set())
+    handle = api().open_guarded(workspace, 0x20000)
+    try:
+        above = api().descriptor_of(handle)
+    finally:
+        api().k.CloseHandle(handle)
+    found, inside = _take(path, folder, above, *pairs[folder], False, True)
+    if folder and inside and not about.st_reparse_tag & 0x20000000:  # type: ignore[attr-defined]
+        _hand_down(path, found, pairs, False, set())
 
 
 def _hand_down(top: str, pairs: Mapping[bool, tuple[list[str], list[str]]], label: bool | None, seen: set[str]) -> set[str]:  # pragma: no cover - Windows only
