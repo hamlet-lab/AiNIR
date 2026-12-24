@@ -134,7 +134,7 @@ def split_entries(text: str) -> tuple[str, list[str]]:
     return flags, entries
 
 
-def edit_entries(entries: Sequence[str], wanted: Mapping[str, Sequence[tuple[str, str, int]]]) -> list[str]:
+def edit_entries(entries: Sequence[str], wanted: Mapping[str, Sequence[tuple[str, str, int | str]]]) -> list[str]:
     """Replace the own (not inherited) entries of each SID in ``wanted``.
 
     Windows reads a list from the top, so refusals come first, and inherited
@@ -147,7 +147,7 @@ def edit_entries(entries: Sequence[str], wanted: Mapping[str, Sequence[tuple[str
     own = [item for item in entries if "ID" not in _pairs(field(item, 1))]
     inherited = [item for item in entries if "ID" in _pairs(field(item, 1))]
     own = [item for item in own if field(item, 5) not in wanted]
-    new = [f"({kind};{flags};{'FA' if mask == FULL else hex(mask)};;;{sid})" for sid, items in wanted.items() for kind, flags, mask in items]
+    new = [f"({kind};{flags};{mask if isinstance(mask, str) else hex(mask)};;;{sid})" for sid, items in wanted.items() for kind, flags, mask in items]
     denied = [item for item in [*new, *own] if field(item, 0).endswith("D")]
     return [*denied, *[item for item in [*new, *own] if item not in denied], *inherited]
 
@@ -241,7 +241,7 @@ def _as_windows_writes(entries: Sequence[str]) -> list[str]:  # pragma: no cover
         api().k.LocalFree(descriptor)
 
 
-def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], *, label: bool | None = None) -> bool:  # pragma: no cover - Windows only
+def set_access(path: str, wanted: Mapping[str, Sequence[tuple[str, str, int | str]]], *, label: bool | None = None) -> bool:  # pragma: no cover - Windows only
     """Give ``path`` exactly these own entries for these SIDs, and with
     ``label`` the box's integrity level (``False`` takes it away), and hand
     them down to everything inside.  Returns whether anything had to change.
@@ -511,7 +511,7 @@ class Access:  # pragma: no cover - Windows only
         self.identities.append(writer if write else reader)
         self._way_to(path)
 
-    def _set(self, path: str, wanted: Mapping[str, Sequence[tuple[str, str, int]]], *, label: bool | None = None) -> None:
+    def _set(self, path: str, wanted: Mapping[str, Sequence[tuple[str, str, int | str]]], *, label: bool | None = None) -> None:
         if self.own is None or not _inside(path, self.own):
             self.opened.add(self.state["seed"], path)
         set_access(path, wanted, label=label)
@@ -534,7 +534,7 @@ class Access:  # pragma: no cover - Windows only
             with contextlib.suppress(OSError):  # not ours to change: then Windows shows it, or it stays closed
                 if not self._has_own(parent):
                     entry = [("A", "", PASS)]
-                    self._set(parent, {self.common: entry, **({} if self._allowed(parent) else {self.group: entry})})
+                    self._set(parent, {self.common: entry, **({} if self._allowed(parent) else {self.group: [*self._allowed(parent, "D"), *entry]})})
             parent = os.path.dirname(parent)
 
     def _has_own(self, path: str) -> bool:
@@ -551,7 +551,7 @@ class Access:  # pragma: no cover - Windows only
 
         self._set(path, {self.group: [("D", "", TAKE_AWAY), *self._allowed(path)]})
 
-    def _allowed(self, path: str) -> list[tuple[str, str, int]]:
+    def _allowed(self, path: str, wanted: str = "A") -> list[tuple[str, str, int | str]]:
         """Keep what the group was given here itself, for example because the
         folder is a workspace too."""
 
@@ -559,8 +559,8 @@ class Access:  # pragma: no cover - Windows only
         found = []
         for item in entries:
             kind, flags, mask, _, _, sid = item[1:-1].split(";")[:6]
-            if sid == self.group and kind == "A" and "ID" not in _pairs(flags):
-                found.append((kind, flags, FULL if mask == "FA" else int(mask, 16)))
+            if sid == self.group and kind == wanted and "ID" not in _pairs(flags):
+                found.append((kind, flags, mask))
         return found
 
 
