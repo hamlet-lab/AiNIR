@@ -26,7 +26,7 @@
 
 Every row is something you can run yourself, in the demos below.
 
-**[Quick start](#quick-start) · [Guard a coding agent's shell](docs/shell_gate.md) · [Guard MCP tools](docs/mcp_proxy.md) · [Limits](#limits)**
+**[Quick start](README.md#quick-start) · [Guard a coding agent's shell](docs/shell_gate.md) · [Guard MCP tools](docs/mcp_proxy.md) · [Limits](README.md#limits)**
 
 Created by **Lee Yoon Kyu** under **AIOE**.
 

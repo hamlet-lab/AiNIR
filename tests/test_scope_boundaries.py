@@ -61,5 +61,6 @@ def test_readme_declares_its_limits_in_one_section():
         "docs/mcp_proxy.md#limits",
     ):
         assert phrase in limits, phrase
-    # The section is near the end, so the top of the page has to lead to it.
-    assert "(#limits)" in before.split("\n## ", 1)[0]
+    # The section is near the end, so the top of the page has to lead to it. PyPI
+    # gives headings other ids, so the link names the file and works there too.
+    assert "(README.md#limits)" in before.split("\n## ", 1)[0]
