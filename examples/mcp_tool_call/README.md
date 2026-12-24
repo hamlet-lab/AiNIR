@@ -14,7 +14,7 @@ AiNIR semantic preflight
     └─ invalid ────────────→ do not execute
 ```
 
-AiNIR does **not** contact the MCP server or execute the tool. This example is deliberately offline: the host supplies what it observed, and AiNIR checks those observations against a reviewed semantic profile.
+This example runs offline: the host supplies what it observed, AiNIR checks those observations against a reviewed semantic profile, and the host makes the call. To put the same check in front of a live server, see [`../mcp_proxy/`](../mcp_proxy/README.md).
 
 ## The proposed call
 

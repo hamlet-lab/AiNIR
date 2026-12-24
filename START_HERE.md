@@ -2,9 +2,9 @@
 
 > **Model output is a claim, not a fact.**
 
-AiNIR is a bounded semantic trust layer for checking AI-generated workflow semantics before a host runtime is allowed to lower, hand off, or execute them.
+**AiNIR stops an AI agent's unsafe actions before they run.** It lets through what fits a reviewed contract, and boxes, holds or refuses the rest.
 
-If you only want to understand whether AiNIR is relevant to you, do the first two steps below. You do **not** need to clone the repository just to install AiNIR and run the bundled public demo. Clone the source only when you want to inspect individual example files, run focused Trust Gate checks against them, or contribute.
+The first two steps show you that on your own machine, from the installed package. Clone the source when you want to look inside the examples or contribute.
 
 ## 1. Install from PyPI
 
@@ -28,9 +28,18 @@ python -m pip install ainir
 
 If an older or custom resolver refuses the RC prerelease, use `python -m pip install --pre ainir`.
 
-## 2. Run the bundled public demo
+## 2. Watch it stop something
 
-The demo fixtures travel with the installed package, so this works outside a source checkout.
+Two attacks, each run without and then with AiNIR:
+
+```bash
+ainir demo skill-attack   # a malicious skill goes for a cookie file
+ainir demo mcp-attack     # a note tricks an agent into emailing secrets
+```
+
+They are safe to run: we wrote both attacks, and the secrets are fake.
+
+Then five workflow drafts, four of them unsafe:
 
 ### macOS / Linux
 
@@ -44,7 +53,7 @@ ainir demo --out-dir "${TMPDIR:-/tmp}/ainir_demo_results"
 ainir demo --out-dir "$env:TEMP\ainir_demo_results"
 ```
 
-You should see unsafe examples refused and the transaction-bound outbox example pass.
+The four unsafe drafts are refused and the safe one passes:
 
 ```text
 AiNIR public demo: passed
@@ -55,7 +64,7 @@ AiNIR public demo: passed
 - pii_export_raw_pii_blocked: blocked (17 critical)
 ```
 
-At this point you have seen the core behavior: **refuse unsupported or unsafe semantics, and allow a bounded safe path to move forward.**
+That is the core behavior: **what is unsafe or unknown is refused, and what is safe moves forward.**
 
 ## 3. Put AiNIR in front of a tool call
 
@@ -75,7 +84,7 @@ host supplies trusted auth/scope/consent facts
 host revalidates and owns any real execution
 ```
 
-The integration guide includes a copy-paste Python example using the bundled reviewed read-only profile. AiNIR does not call the OpenAI API, contact an MCP server, or execute the tool.
+The integration guide includes a copy-paste Python example using the bundled reviewed read-only profile. AiNIR judges the call; your host keeps the API connection and runs the tool.
 
 ## 4. Clone the source if you want to inspect individual decisions
 
@@ -106,7 +115,7 @@ Evaluate it directly:
 python -m ainir trust evaluate examples/account_deletion_hard_delete_blocked/draft.yaml --json
 ```
 
-AiNIR treats the draft as a semantic claim and refuses it according to the registered public-demo contracts instead of treating the model proposal as executable truth.
+AiNIR treats the draft as a claim, checks it against the registered contracts, and refuses it.
 
 ### Inspect one pass
 
@@ -116,9 +125,14 @@ Evaluate the safe transaction-bound outbox example:
 python -m ainir trust evaluate examples/create_user_outbox_safe/draft.yaml --json
 ```
 
-A passed decision may become eligible for a `TrustReceipt` and lowering. It still does not mean AiNIR itself executes the workflow.
+A passed decision can become eligible for a `TrustReceipt` and lowering. Running the workflow stays with your host.
 
 ## 5. Pick your path
+
+### I want to guard a coding agent or an MCP server
+
+- [`docs/shell_gate.md`](docs/shell_gate.md): put `ainir shell` in front of the shell commands of Claude Code or Codex
+- [`docs/mcp_proxy.md`](docs/mcp_proxy.md): put `ainir mcp proxy` in front of a server you already use
 
 ### I want to understand the architecture
 
@@ -171,7 +185,7 @@ python -m ainir mcp assess \
   --json
 ```
 
-AiNIR does not contact or execute the MCP server.
+This assessment runs offline, from the four files. `ainir mcp proxy` does the same check in front of a live server.
 
 ### I want to inspect verification depth
 
@@ -198,8 +212,8 @@ Read:
 - [`PUBLIC_SCOPE.md`](PUBLIC_SCOPE.md)
 - [`SECURITY.md`](SECURITY.md)
 
-## Scope note
+## Limits
 
-This repository is a **v1.0 RC candidate public demo**, not a production runtime or a verifier for arbitrary AI-generated code. Unknown workflows are refused rather than guessed. The precise public claim and current limitations are documented in [`docs/positioning_and_scope.md`](docs/positioning_and_scope.md) and [`docs/v1_known_limitations.md`](docs/v1_known_limitations.md).
+AiNIR is a **v1.0 RC candidate**, not a production runtime, and does not verify arbitrary AI-generated code. Read [Limits](README.md#limits) in the README before you rely on it; [`docs/v1_known_limitations.md`](docs/v1_known_limitations.md) and [`docs/positioning_and_scope.md`](docs/positioning_and_scope.md) have the details.
 
 For a guided tour of the bundled scenarios, see [`examples/README.md`](examples/README.md).

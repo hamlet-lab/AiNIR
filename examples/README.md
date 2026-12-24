@@ -1,10 +1,10 @@
 # AiNIR public examples
 
-These examples are the fastest way to understand what AiNIR is trying to do.
+Five workflows an AI could propose. AiNIR refuses the four that would do damage and passes the safe one.
 
-The public demo is intentionally small and closed-world: known workflow profiles are checked against registered semantic contracts, and unknown workflows are refused rather than guessed.
+Each draft is checked against the registered contract for its workflow. A workflow without one is refused, not guessed at.
 
-If you already understand the demo and want to see how a host actually calls AiNIR before a tool handoff, start with [`integration_quickstart.py`](integration_quickstart.py) and the [`5-minute integration guide`](../docs/integration_quickstart.md).
+To see how a host calls AiNIR before it hands off a tool call, start with [`integration_quickstart.py`](integration_quickstart.py) and the [`5-minute integration guide`](../docs/integration_quickstart.md).
 
 ## At a glance
 
@@ -81,7 +81,7 @@ python -m ainir trust evaluate examples/pii_export_raw_pii_blocked/draft.yaml --
 
 Expected public-demo result: **refused**.
 
-## 5. Create user + outbox: bounded safe path
+## 5. Create user + outbox: the safe path
 
 File: [`create_user_outbox_safe/draft.yaml`](create_user_outbox_safe/draft.yaml)
 
@@ -91,7 +91,7 @@ Evaluate it:
 python -m ainir trust evaluate examples/create_user_outbox_safe/draft.yaml --json
 ```
 
-Expected public-demo result: **passed** and eligible for the bounded lowering path.
+Expected public-demo result: **passed** and eligible for lowering.
 
 Issue a receipt:
 
@@ -105,14 +105,15 @@ Lower the safe example toward the host-enforcement skeleton:
 python -m ainir lower examples/create_user_outbox_safe/draft.yaml
 ```
 
-Passing the Trust Gate is not execution. The host runtime still owns authentication, authorization, sandboxing, resource access, transaction enforcement, and any real external side effect.
+From here your host takes over: authentication, authorization, sandboxing, resource access, transaction enforcement, and any real external side effect stay with it.
 
-## Tool-call examples
+## Tool-call and evidence examples
 
-AiNIR also contains bounded preflight examples for:
+More examples:
 
 - [`integration_quickstart.py`](integration_quickstart.py) — the smallest Python host-preflight integration using the bundled reviewed read-only profile;
-- [`mcp_tool_call/`](mcp_tool_call/) — MCP `tools/call` assessment without contacting or executing the server;
+- [`mcp_proxy/`](mcp_proxy/) — AiNIR in front of a live MCP server, with a person approving a delete;
+- [`mcp_tool_call/`](mcp_tool_call/) — MCP `tools/call` assessment, offline;
 - [`mcp_profile_draft/`](mcp_profile_draft/) — draft a reviewed MCP profile from a server's `tools/list`, approve it, replay the approval;
 - [`openai_function_tool/`](openai_function_tool/) — assessment of already-observed completed OpenAI function-call artifacts;
 - [`offline_evidence_provider/`](offline_evidence_provider/) — deterministic evidence-candidate validation without automatic Trust Gate promotion.

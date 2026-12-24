@@ -1,6 +1,6 @@
 # Security policy
 
-AiNIR is a security-sensitive research and public-demo project, not a production runtime.
+AiNIR decides what an AI agent may do, so a way around it matters. If you find one, tell us.
 
 ## Reporting a vulnerability
 
@@ -22,6 +22,6 @@ A useful private report includes:
 
 Security fixes target the current `main` branch and the latest published release candidate. Older snapshots may receive documentation-only guidance rather than patches.
 
-## Explicit non-goals
+## Limits
 
-This repository does not provide production deployment support, credential storage, a network service, or a host execution sandbox. A passing AiNIR decision does not replace operating-system, application, authorization, or runtime security controls.
+AiNIR is a v1.0 RC candidate, not a production runtime. Keep your operating-system, application, authorization, and runtime security controls in place: a passing AiNIR decision does not replace them. This repository does not provide production deployment support, credential storage, or a hosted service, and AiNIR core does not sandbox what your host executes. The box that `ainir shell` uses, and [what it cannot stop](docs/shell_gate.md#what-it-cannot-stop), are described in its own guide.
